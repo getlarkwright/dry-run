@@ -1,0 +1,12 @@
+{
+  "name": "dry-run",
+  "version": "0.1.0",
+  "description": "Rehearse a network change on a lab copy before the change window. Forge app for Jira.",
+  "license": "MIT",
+  "private": true,
+  "main": "src/index.js",
+  "scripts": {
+    "lint": "forge lint"
+  },
+  "dependencies": {}
+}

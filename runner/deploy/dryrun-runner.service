@@ -1,0 +1,21 @@
+[Unit]
+Description=Dry Run rehearsal runner (Forge Remote backend)
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+User=dryrun
+Group=dryrun
+WorkingDirectory=/opt/dry-run/runner
+EnvironmentFile=/etc/dryrun/runner.env
+ExecStartPre=+/opt/dry-run/runner/deploy/lab-firewall.sh
+ExecStart=/opt/dry-run/runner/.venv/bin/python -m dryrun.server
+Restart=on-failure
+RestartSec=5
+# Not sandboxed yet: containerlab (run through sudo, for this one binary only) writes /etc/hosts
+# and network namespaces. Tighten after the first real deploy on the VM shows what it needs.
+NoNewPrivileges=false
+
+[Install]
+WantedBy=multi-user.target

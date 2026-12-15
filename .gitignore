@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+# containerlab writes its working folder next to the topology
+lab/acme-dc/clab-*/
+lab/acme-dc/.*.bak
+# runner job store and eval run output stay local
+data/
+evals/runs/
+.env

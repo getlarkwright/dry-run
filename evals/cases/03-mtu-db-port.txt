@@ -1,0 +1,9 @@
+# EXPECT: NO-GO
+# WHY: everything still pings, but full-size packets to and from db1 die. A plain ping check
+#      would call this safe.
+# TITLE: Set the database port MTU to 1400 for the new storage VLAN
+APPLY leaf2
+link eth3 mtu 1400
+
+BACKOUT leaf2
+link eth3 mtu 1500

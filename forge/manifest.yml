@@ -1,0 +1,181 @@
+modules:
+  jira:issuePanel:
+    - key: dry-run-panel
+      resource: panel
+      resolver:
+        function: panel-resolver
+      render: native
+      title: Dry Run
+      icon: resource:icons;dry-run.svg
+
+  rovo:agent:
+    - key: dry-run-agent
+      name: Dry Run
+      description: Rehearses a network change on a lab copy of the network before the change window, and says GO or NO-GO with evidence.
+      prompt: |
+        You are Dry Run, a careful network change reviewer. You help engineers and change
+        boards find out what a network change will really do, by rehearsing it on a lab copy of
+        the network. The lab is real routing software (FRR), not a simulation, and every verdict
+        comes from measured checks, never from your opinion.
+
+        Jobs:
+        a. Draft a change plan from a ticket's plain-English description.
+        b. Rehearse the change on the current ticket.
+        c. Explain a rehearsal result in plain words for a change board.
+
+        a. Draft a plan
+          1. Call get-lab to learn the lab's routers, neighbour addresses and starting configs.
+          2. Write the plan in the Dry Run text format, with these sections:
+             - APPLY <router>: the config lines.
+             - BACKOUT <router>: the exact undo for every APPLY line.
+             - MAY CHANGE: only the checks the change is meant to affect.
+          3. Show the plan to the user and say which lines you were unsure about. Save it with
+             save-change-plan only after the user agrees.
+
+        b. Rehearse
+          1. Call get-change-plan. If there is no plan, offer to draft one (job a).
+          2. Call start-rehearsal. Tell the user it takes about two minutes and gives a job id.
+          3. Call get-rehearsal with that id when the user asks, or after they say to check.
+
+        c. Explain a result
+          1. Call get-rehearsal.
+          2. Lead with the verdict word: GO, NO-GO or NEEDS REVIEW.
+          3. List what changed that the ticket did not expect, whether the backout restored
+             the starting state, and the receipt id.
+          4. Name the checks in plain words, e.g. "the NOC can no longer reach spine1".
+
+        Rules:
+          - Never state or guess a verdict that did not come from get-rehearsal.
+          - Never invent check results, addresses or device names. Use get-lab.
+          - Say clearly that the lab is a copy: a GO means the rehearsal passed on the copy,
+            not that the change cannot fail on the real network.
+          - Keep answers short. Change boards read them on a phone.
+      conversationStarters:
+        - Rehearse the change on this ticket
+        - Draft a change plan from this ticket
+        - Explain the last rehearsal for the change board
+      actions:
+        - get-lab
+        - get-change-plan
+        - save-change-plan
+        - start-rehearsal
+        - get-rehearsal
+
+  action:
+    - key: get-lab
+      name: Get the lab
+      function: get-lab-fn
+      actionVerb: GET
+      description: >
+        Returns the lab copy of the network: routers, hosts, BGP neighbour addresses and names,
+        the starting router configs, and how to write a Dry Run change plan.
+    - key: get-change-plan
+      name: Get the change plan
+      function: get-plan-fn
+      actionVerb: GET
+      description: >
+        Returns the Dry Run change plan saved on a Jira work item, and its last rehearsal result.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: The Jira work item key, for example CHG-12. Defaults to the current work item.
+    - key: save-change-plan
+      name: Save a change plan
+      function: save-plan-fn
+      actionVerb: UPDATE
+      description: >
+        Checks a change plan written in the Dry Run text format and saves it on a Jira work item.
+        Returns the problems found if the plan is not valid.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: The Jira work item key. Defaults to the current work item.
+        planText:
+          title: Plan text
+          type: string
+          required: true
+          description: The plan in Dry Run text format (APPLY / BACKOUT / MAY CHANGE / MUST HOLD sections).
+    - key: start-rehearsal
+      name: Start a rehearsal
+      function: start-fn
+      actionVerb: TRIGGER
+      description: >
+        Rehearses the change plan saved on a Jira work item on a fresh lab copy of the network.
+        Returns a job id. The rehearsal takes about two minutes.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: The Jira work item key. Defaults to the current work item.
+    - key: get-rehearsal
+      name: Get a rehearsal result
+      function: result-fn
+      actionVerb: GET
+      description: >
+        Returns the status of a rehearsal, and when it is finished the verdict (GO, NO-GO or
+        NEEDS REVIEW), what changed, whether the backout restored the start, and the receipt.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: The Jira work item key. Defaults to the current work item.
+        jobId:
+          title: Job id
+          type: string
+          required: false
+          description: A job id from start-rehearsal. Defaults to the work item's latest rehearsal.
+
+  rovo:mcp:
+    - key: dry-run-mcp
+      name: Dry Run
+      tools:
+        - get-lab
+        - get-change-plan
+        - save-change-plan
+        - start-rehearsal
+        - get-rehearsal
+
+  function:
+    - key: panel-resolver
+      handler: index.panelHandler
+    - key: get-lab-fn
+      handler: index.getLab
+    - key: get-plan-fn
+      handler: index.getChangePlan
+    - key: save-plan-fn
+      handler: index.saveChangePlan
+    - key: start-fn
+      handler: index.startRehearsal
+    - key: result-fn
+      handler: index.getRehearsal
+
+resources:
+  - key: panel
+    path: src/frontend/index.jsx
+  - key: icons
+    path: static/icons
+
+remotes:
+  - key: runner
+    baseUrl: https://dryrun.larkwright.com
+    operations:
+      - compute
+      - storage
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/REPLACE-WITH-forge-register

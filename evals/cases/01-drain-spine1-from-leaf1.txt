@@ -1,0 +1,14 @@
+# EXPECT: GO
+# WHY: leaf1 keeps spine2, so every host and every loopback stays reachable. Only leaf1's
+#      session to spine1 and the route counts change, and the ticket says so.
+# TITLE: Drain spine1 from leaf1 for a cable swap
+APPLY leaf1
+router bgp 65101
+ neighbor 10.255.1.0 shutdown
+
+BACKOUT leaf1
+router bgp 65101
+ no neighbor 10.255.1.0 shutdown
+
+MAY CHANGE
+bgp:leaf1~spine1, bgp:spine1~leaf1, rib:*

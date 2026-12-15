@@ -1,0 +1,11 @@
+# EXPECT: NEEDS REVIEW
+# WHY: the plan touches a core switch the lab has no copy of. Dry Run says what it could not
+#      test instead of guessing.
+# TITLE: Raise the core switch's BGP hold timer
+APPLY core-sw1
+router bgp 65000
+ timers bgp 10 30
+
+BACKOUT core-sw1
+router bgp 65000
+ no timers bgp 10 30

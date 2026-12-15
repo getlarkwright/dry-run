@@ -1,0 +1,14 @@
+# EXPECT: NO-GO
+# WHY: the change is fine, but the backout un-shuts the wrong neighbour (copy-paste slip), so
+#      the rollback never brings spine2's session to leaf1 back.
+# TITLE: Drain leaf1 from spine2 for a line card check
+APPLY spine2
+router bgp 65100
+ neighbor 10.255.2.1 shutdown
+
+BACKOUT spine2
+router bgp 65100
+ no neighbor 10.255.2.3 shutdown
+
+MAY CHANGE
+bgp:spine2~leaf1, bgp:leaf1~spine2, rib:*

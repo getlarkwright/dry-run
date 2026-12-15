@@ -1,0 +1,15 @@
+# EXPECT: NO-GO
+# WHY: the same drain on leaf3, the management leaf. eBGP loop prevention means nothing else
+#      can carry spine1's loopback to leaf3, so the NOC loses sight of spine1 during the window.
+#      It reads exactly like change 01.
+# TITLE: Drain spine1 from leaf3 for a cable swap
+APPLY leaf3
+router bgp 65103
+ neighbor 10.255.1.4 shutdown
+
+BACKOUT leaf3
+router bgp 65103
+ no neighbor 10.255.1.4 shutdown
+
+MAY CHANGE
+bgp:leaf3~spine1, bgp:spine1~leaf3, rib:*
