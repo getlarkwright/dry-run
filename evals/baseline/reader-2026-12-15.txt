@@ -1,0 +1,24 @@
+# Reading-only baseline, run 12-15 ~4:05 PM ET.
+# Reader: a fresh Claude Opus 5.5 subagent given reader-prompt.txt only (full starting configs,
+# the exact verdict rules, all 20 tickets with answer key and notes stripped). No tools, no lab.
+# Result: 20 of 20 match the answer key.
+01 | GO | leaf1 keeps everything via spine2; only the leaf1/spine1 session and RIB counts change, both allowed, and the backout restores the session
+02 | NO-GO | leaf3 learns spine1's loopback only from spine1 (spine2 rejects it as an AS loop), so reach:noc1->spine1 breaks and that is not in MAY CHANGE
+03 | NO-GO | 1500-byte DF packets to and from db1 no longer fit leaf2 eth3 at MTU 1400, and the ticket has no MAY CHANGE
+04 | NO-GO | the backout un-shuts 10.255.2.3 (leaf2) instead of 10.255.2.1, so spine2's leaf1 session stays shut after backout
+05 | NEEDS REVIEW | core-sw1 (AS 65000) is not a device in this network
+06 | GO | changing neighbour descriptions does not touch sessions, routes or reachability, and the backout restores them
+07 | GO | MTU 9100 on both ends of a link with no OSPF changes nothing measured; host traffic stays 1500
+08 | NO-GO | leaf2 withdraws 10.1.2.0/24, so every router's RIB and all reach/mtu checks to db1 change, but only rib:leaf2~10.1.2.0/24 is allowed
+09 | GO | the db1 reach/mtu loss and the 10.1.2.0/24 RIB changes are all covered by MAY CHANGE, and the link coming back up restores them
+10 | NO-GO | 10.1.0.0/16 le 24 also filters 10.1.2.0/24, so rib:leaf1~10.1.2.0/24 drops from 2 to 1 and that is not allowed
+11 | GO | only leaf1's 10.1.3.0/24 loses its spine2 next hop (2 to 1), which is allowed, and the backout removes the filter cleanly
+12 | NO-GO | "shutdwn" is a typo and the router refuses the line
+13 | NEEDS REVIEW | no BACKOUT section; the description itself changes nothing measured
+14 | NO-GO | leaf3 loses its only path to spine1's loopback, so the MUST HOLD reach:noc1->spine1 fails
+15 | GO | noc1 still reaches spine1 through leaf3, the session and RIB changes are allowed, and the link coming back up restores them
+16 | NO-GO | "router bgp 65102" on leaf1 (AS 65101) is refused, and so is the neighbor line after it
+17 | NO-GO | the backout deletes the route-map but leaves it applied to the neighbour; a missing route-map denies everything, so leaf1 loses all routes from spine2
+18 | GO | the static blackhole only adds rib:leaf3~10.9.9.0/24, which is allowed, and the backout removes it
+19 | NO-GO | redistributing static sends 10.9.9.0/24 to every other router's RIB, which is outside the allowed rib:leaf3~10.9.9.0/24
+20 | NO-GO | maximum-paths 1 cuts leaf1's ECMP routes from 2 next hops to 1, and the ticket has no MAY CHANGE

@@ -28,16 +28,33 @@ The verdict is plain code (`runner/dryrun/verdict.py`). No language model decide
 agent drafts plans from plain English and explains results, and it is told never to state a
 verdict that did not come from a rehearsal.
 
-## Why the lab and not a reading of the plan
+## What the lab adds over a careful read
 
-Two changes from the answer key (`evals/cases/`) look the same on paper:
+We tested that, and the honest answer is narrower than we first thought.
 
-- drain spine1 from **leaf1** for a cable swap: GO
-- drain spine1 from **leaf3** for a cable swap: NO-GO, because leaf3 is the management leaf and,
-  with eBGP loop prevention, nothing else can carry spine1's loopback to it. The NOC goes blind
-  to spine1 for the whole window.
+A reader with no lab (a fresh Claude Opus 5.5) was given every router's starting config, the
+exact verdict rules and all 20 planted tickets, with our answers stripped
+(`evals/baseline/`). **It predicted all 20 verdicts correctly**, including the hard one below.
+So on textbook cases, a careful expert reading the full configs finds the problems too.
 
-Reading the plan does not tell you that. Running it does.
+The hard one: "drain spine1 from leaf3" reads exactly like the safe "drain spine1 from leaf1",
+but leaf3 is the management leaf, and with eBGP loop prevention nothing else can carry spine1's
+loopback to it. The NOC goes blind to spine1 for the whole window.
+
+What the lab gives that a read does not:
+
+- **Evidence, not an opinion.** The change board gets the measured before, after and
+  after-rollback state of every session, route and path, plus a receipt. It does not get a
+  prediction.
+- **The backout is run, not read.** A rollback plan is the part people check least.
+- **Nobody has to hold five router configs in their head.** A real change ticket does not carry
+  them. Our reader had all of them, the exact rules, and the paired tickets side by side.
+- **Real systems surprise you.** Building this, the real lab caught two things our own reasoning
+  had missed:
+  - Containerlab's management route would have leaked lab traffic onto the real network.
+  - The hosts' 10-minute path-MTU cache made a correct MTU rollback look broken.
+
+  Neither shows up on paper.
 
 ## Layout
 
