@@ -33,28 +33,59 @@ verdict that did not come from a rehearsal.
 We tested that, and the honest answer is narrower than we first thought.
 
 A reader with no lab (a fresh Claude Opus 5.5) was given every router's starting config, the
-exact verdict rules and all 20 planted tickets, with our answers stripped
-(`evals/baseline/`). **It predicted all 20 verdicts correctly**, including the hard one below.
-So on textbook cases, a careful expert reading the full configs finds the problems too.
+exact verdict rules and the first 20 planted tickets, with our answers stripped
+(`evals/baseline/`). **It matched our answer key on all 20**, including the hard one below. So on
+textbook cases, a careful expert reading the full configs finds most problems too.
 
 The hard one: "drain spine1 from leaf3" reads exactly like the safe "drain spine1 from leaf1",
 but leaf3 is the management leaf, and with eBGP loop prevention nothing else can carry spine1's
 loopback to it. The NOC goes blind to spine1 for the whole window.
+
+Then the lab proved our own answer key wrong on one case, and the reader with it. Case 07 raises
+a fabric link to MTU 9100 and "rolls back" to 1500. We, and the reader, called it safe. But the
+lab's links start at 9500, which no router config shows, so the backout leaves the fabric smaller
+than it found it. Nothing pings differently, so a ping check would miss it too. We changed that
+answer to NO-GO, with the reason and date in the case file, and re-scored the reader: 19 of 20.
 
 What the lab gives that a read does not:
 
 - **Evidence, not an opinion.** The change board gets the measured before, after and
   after-rollback state of every session, route and path, plus a receipt. It does not get a
   prediction.
-- **The backout is run, not read.** A rollback plan is the part people check least.
+- **The backout is run, not read.** The rollback counts as proven only when every check is
+  back and stays back. Each router's running config and interface MTU and up/down state must
+  match the start too. A rollback plan is the part people check least.
 - **Nobody has to hold five router configs in their head.** A real change ticket does not carry
   them. Our reader had all of them, the exact rules, and the paired tickets side by side.
-- **Real systems surprise you.** Building this, the real lab caught two things our own reasoning
+- **Real systems surprise you.** Building this, the real lab caught things our own reasoning
   had missed:
-  - Containerlab's management route would have leaked lab traffic onto the real network.
+  - The lab links' real MTU (above).
   - The hosts' 10-minute path-MTU cache made a correct MTU rollback look broken.
+  - FRR prints "% Configuration applied with notes" after a good commit, which our first runner
+    read as a refusal.
+  - vtysh quits silently, with exit code 0, after one `exit` too many, and stops at the first
+    refused line. Either way, the rest of the plan never runs.
+  - containerlab puts firewall ACCEPT rules above ours on every deploy.
 
-  Neither shows up on paper.
+  None of that shows up on paper.
+
+## Results
+
+21 planted change requests, each with a known right answer and the reason (`evals/cases`), run
+on the real lab with `evals/run_evals.py`. Every run's summary is kept in `evals/results/`,
+misses included.
+
+| Runner | Cases | Match the answer key | Notes |
+|---|---|---|---|
+| 0.1.0 | 20 | 19 | case 13 miss: FRR's "applied with notes" read as a refusal |
+| 0.2.0 | 21 | 21 | after the first security review's fixes |
+| 0.2.1 | 21 | 21 | after the second review's fixes; the version deployed |
+| reading only, no lab | 20 | 19 | full configs and exact rules, see above |
+
+About 70 seconds per rehearsal: a fresh lab, baseline, change, backout, proof, teardown.
+
+The cases are ours, written before the runs, so they test what we thought of. The first time
+the lab disagreed with us (case 07), the lab was right.
 
 ## Layout
 
@@ -67,13 +98,37 @@ What the lab gives that a read does not:
 
 ## Safety
 
+Two independent reviews (12-15) went over the runner, the service and the app. Every finding is
+fixed or listed under known limits below.
+
 - The runner accepts only calls signed by Atlassian (Forge Invocation Token, checked against
-  Atlassian's keys, our app id and issuer). Unsigned calls get 401.
+  Atlassian's keys, our app id and issuer). Unsigned calls get 401. Results are visible only to
+  the Jira site that asked for them.
 - Plans can only hold router config lines whose first word is on an allowlist, and interface MTU
-  or up/down changes. Nothing reaches a shell; every command is an argument list.
-- Each rehearsal gets a fresh lab that is destroyed after. Lab nodes have no route out, and the
-  VM's firewall drops anything forwarded from the lab's management network.
-- Results are visible only to the Jira site that asked for them.
+  or up/down changes. They may not name the lab's management port (eth0) or network. Nothing
+  reaches a shell; every command is an argument list.
+- Each rehearsal gets a fresh lab that is destroyed after. Lab nodes have no route out. The lab's
+  management bridge has a fixed name, and the VM's firewall drops anything forwarded off it or
+  sent from it to the VM. We tested this from inside a lab, including with a route added by hand
+  and with a lab loopback as the source.
+- The plan and its last result live in the app's own storage, which Jira users cannot edit. A
+  result is shown or posted only if it was for this ticket and this exact plan text (sha256).
+  Every comment names the plan id. Replacing a plan that had a verdict posts "plan changed".
+- Comments posted as the app carry fixed words, counts and hex ids only. Errors never include
+  host details.
+- Per site: 2 runs open at once and 30 a day. Request bodies are capped at 64 KB.
+
+## Known limits
+
+- The lab is a copy. A GO means the rehearsal passed on the copy, not that the change cannot
+  fail on the real network, and devices the lab does not have make the verdict NEEDS REVIEW.
+- Route checks count working next hops per prefix. They do not record which next hops, so a
+  change that swaps one path for another with the same count is only seen through pings and
+  the rollback config check.
+- The shared queue holds 25 runs. Enough separate Jira sites could fill it; each site is capped,
+  but the queue is not shared out fairly between sites.
+- The agent's "replace the saved plan" guard depends on the agent asking first, and on the
+  `replace` flag it sends.
 
 ## Tests
 
