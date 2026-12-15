@@ -78,6 +78,14 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(checks.snapshot(lab, INVENTORY), dict(sorted(healthy_state().items())))
         self.assertEqual(checks.healthy(checks.snapshot(lab, INVENTORY), INVENTORY), [])
 
+    def test_mtu_ping_flushes_the_hosts_path_mtu_cache_first(self):
+        lab = FakeLab()
+        lab.deploy()
+        checks._ping(lab, "web1", "10.1.2.10", mtu=True)
+        self.assertEqual([argv for _, argv in lab.calls],
+                         [("ip", "route", "flush", "cache"),
+                          ("ping", "-c", "2", "-W", "1", "-q", "-M", "do", "-s", "1472", "10.1.2.10")])
+
     def test_ping_plan_covers_all_pairs(self):
         jobs = checks.plan_pings(INVENTORY)
         self.assertEqual(len(jobs), 3 * 2 * 2 + 5)

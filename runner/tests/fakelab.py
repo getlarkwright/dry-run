@@ -101,6 +101,8 @@ class FakeLab:
                     continue
                 self.state.update(self.effects.get(line, {}))
             return (1 if out else 0), "\n".join(out)
+        if argv == ["ip", "route", "flush", "cache"]:
+            return 0, ""
         if argv[:4] == ["ip", "link", "set", "dev"]:
             key = f"link:{node}:{argv[4]}:{argv[-1]}"
             self.state.update(self.effects.get(key, {}))
