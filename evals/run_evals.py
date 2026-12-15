@@ -9,6 +9,7 @@ as a pass.
 import json
 import pathlib
 import re
+import signal
 import sys
 import time
 
@@ -27,7 +28,14 @@ def meta(text: str) -> dict:
     return {"expect": found["EXPECT"].strip(), "title": found["TITLE"].strip(), "why": why}
 
 
+def _stop(signum, frame):
+    raise KeyboardInterrupt        # so the rehearsal's cleanup runs and the lab is destroyed
+
+
 def main(prefixes: list[str]) -> int:
+    # A job started in the background from a script ignores SIGINT; make both signals a clean stop.
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
     cases = sorted((ROOT / "evals" / "cases").glob("*.txt"))
     if prefixes:
         cases = [c for c in cases if any(c.stem.startswith(p) for p in prefixes)]
