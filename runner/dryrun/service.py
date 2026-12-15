@@ -129,11 +129,12 @@ class Service:
                    "ticket": ticket, "change": raw, "text_sha256": text_sha256,
                    "status": "queued", "step": "Waiting for the lab",
                    "submitted_at": round(time.time(), 3), "result": None, "error": None}
+            self._save(job)                      # if this fails, the job never existed
             self.jobs[job["id"]] = job
-            self._save(job)
+            reply = self.public(job)
         self.q.put(job["id"])
         log.info("queued %s", job["id"])
-        return self.public(job)
+        return reply
 
     def get(self, caller, job_id: str) -> dict | None:
         if not JOB_ID_RE.match(job_id or ""):
@@ -151,7 +152,7 @@ class Service:
         if job["status"] == "queued":
             waiting = sorted((j for j in self.jobs.values() if j["status"] in ("queued", "running")),
                              key=lambda j: j["submitted_at"])
-            out["position"] = next(i for i, j in enumerate(waiting) if j["id"] == job["id"])
+            out["position"] = next((i for i, j in enumerate(waiting) if j["id"] == job["id"]), 0)
         return out
 
     # ---- worker

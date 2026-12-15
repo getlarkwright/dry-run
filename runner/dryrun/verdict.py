@@ -94,17 +94,28 @@ def decide(change, baseline: dict, after_change: dict, after_backout: dict | Non
             reasons.append("after the backout the lab touched its starting state but did not stay "
                            "there")
         if config_left:
-            reasons.append("the backout left the routers' config different from the start, on "
-                           + ", ".join(c["device"] for c in config_left[:4]))
+            what = []
+            if any(c.get("added") or c.get("removed") or c.get("reordered") for c in config_left):
+                what.append("config")
+            if any(c.get("links") for c in config_left):
+                what.append("interfaces (MTU or up/down)")
+            reasons.append(f"the backout left the routers' {' and '.join(what) or 'config'} different "
+                           f"from the start, on " + ", ".join(c["device"] for c in config_left[:4]))
 
     if untestable:
         reasons.append("the lab has no copy of: " + ", ".join(untestable))
+
+    reach_checks = [k for k in baseline if k.startswith("reach:")]
+    blanket = bool(reach_checks) and all(change.expected(k) for k in reach_checks)
+    if blanket:
+        reasons.append("the ticket allows every host path to change, so the lab cannot tell this "
+                       "change from an outage")
 
     broken = bool(apply_errors or unexpected or failed or backout_errors or not change_settled
                   or (after_backout is not None and not rollback_ok))
     if broken:
         status = NO_GO
-    elif untestable or not change.backout:
+    elif untestable or not change.backout or blanket:
         status = NEEDS_REVIEW
     else:
         status = GO

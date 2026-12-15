@@ -25,12 +25,16 @@ class ContainerLab:
         self._sudo = ["sudo", "-n"] if sudo else []
         self._clab, self._docker = containerlab, docker
 
-    def _run(self, argv: list[str], timeout: float) -> tuple[int, str]:
+    def _run_split(self, argv: list[str], timeout: float) -> tuple[int, str, str]:
         try:
             p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
-            return 124, f"timed out after {timeout:.0f}s"
-        return p.returncode, (p.stdout or "") + (p.stderr or "")
+            return 124, "", f"timed out after {timeout:.0f}s"
+        return p.returncode, p.stdout or "", p.stderr or ""
+
+    def _run(self, argv: list[str], timeout: float) -> tuple[int, str]:
+        code, out, err = self._run_split(argv, timeout)
+        return code, out + err
 
     def deploy(self) -> None:
         code, out = self._run([*self._sudo, self._clab, "deploy", "-t", str(self.topology),
@@ -43,9 +47,14 @@ class ContainerLab:
                   timeout=180)
 
     def exec(self, node: str, argv: list[str], timeout: float = 20) -> tuple[int, str]:
+        code, out, err = self.exec_split(node, argv, timeout)
+        return code, out + err
+
+    def exec_split(self, node: str, argv: list[str], timeout: float = 20) -> tuple[int, str, str]:
+        """Like exec, with stdout and stderr kept apart."""
         if node not in self.nodes:
             raise LabError(f"{node} is not a node in this lab")
-        return self._run([self._docker, "exec", f"clab-{self.name}-{node}", *argv], timeout=timeout)
+        return self._run_split([self._docker, "exec", f"clab-{self.name}-{node}", *argv], timeout)
 
     def versions(self) -> dict:
         """What the receipt records about the lab: tool versions and the FRR build."""

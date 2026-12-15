@@ -279,3 +279,62 @@ class ServerFixTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SecondReviewTests(unittest.TestCase):
+    """Fixes from the second review (12-15 evening)."""
+
+    def test_stderr_message_is_a_refusal(self):
+        lab = FakeLab(effects=shut_effects())
+        lab.stderr_for = {"router ospf": "ospfd is not running"}
+        raw = drain_plan(apply={"leaf3": {"vtysh": ["router ospf"]}},
+                         backout={"leaf3": {"vtysh": ["router ospf"]}})
+        r, _ = run(raw, lab)
+        self.assertEqual(r["verdict"]["status"], "NO-GO", r["verdict"]["reasons"])
+        self.assertIn("ospfd is not running", " ".join(r["verdict"]["reasons"]))
+
+    def test_listing_every_host_is_still_blanket(self):
+        raw = drain_plan(expect={"may_change": [
+            "reach:web1->*", "reach:db1->*", "reach:noc1->*", "mtu:web1->*", "mtu:db1->*",
+            "mtu:noc1->*", "bgp:*", "rib:*"]})
+        r, _ = run(raw, FakeLab(effects=shut_effects()))
+        self.assertEqual(r["verdict"]["status"], "NEEDS REVIEW", r["verdict"]["reasons"])
+        self.assertIn("every host path", " ".join(r["verdict"]["reasons"]))
+
+    def test_unreadable_config_counts_as_a_difference(self):
+        before = {"leaf1": {"config": [checks.UNREADABLE], "links": {}}}
+        self.assertEqual(checks.config_diff(before, before)[0]["device"], "leaf1")
+
+    def test_destroy_runs_even_if_progress_fails(self):
+        lab = FakeLab(effects=shut_effects())
+
+        def progress(step):
+            if step == "Removing the lab copy":
+                raise OSError(28, "No space left on device")
+        rh_result = __import__("dryrun.rehearse", fromlist=["rehearse"])
+        from tests.test_rehearse import FakeClock
+        clock = FakeClock()
+        rh_result.rehearse(drain_plan(), lab, progress=progress, sleep=clock.sleep, clock=clock)
+        self.assertEqual(lab.destroyed, 1)
+
+    def test_failed_save_leaves_no_ghost_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = Service(tmp, FakeLab(), rehearse_fn=fake_rehearse, start_worker=False)
+
+            def broken(job):
+                raise OSError(28, "No space left on device")
+            real, svc._save = svc._save, broken
+            for _ in range(3):
+                with self.assertRaises(OSError):
+                    svc.submit(CALLER, PLAN, {})
+            self.assertEqual(svc.jobs, {})
+            svc._save = real
+            self.assertEqual(svc.submit(CALLER, PLAN, {})["status"], "queued")
+
+    def test_bgp_states_other_families(self):
+        out = json.dumps({"ipv4Unicast": {"peers": {"10.255.1.0": {"state": "Established"}}},
+                          "ipv6Unicast": {"peers": {"2001:db8::1": {"state": "Active"}}},
+                          "l2VpnEvpn": {"peers": {"10.255.1.0": {"state": "Established"}}}})
+        self.assertEqual(checks.bgp_states(out), {"10.255.1.0": "Established",
+                                                  "2001:db8::1/ipv6Unicast": "Down",
+                                                  "10.255.1.0/l2VpnEvpn": "Established"})

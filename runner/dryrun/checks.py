@@ -35,21 +35,31 @@ class Driver(Protocol):
 
 
 def bgp_states(summary_json: str) -> dict[str, str]:
-    """`show bgp summary json` -> {peer ip: Established | Down | Shutdown}."""
+    """`show bgp summary json` -> {peer: Established | Down | Shutdown}.
+
+    IPv4 unicast peers are keyed by address alone (the names the lab knows); peers of any other
+    address family get "/<family>" after the address, so an IPv6 or EVPN session is seen too."""
     try:
         data = json.loads(summary_json or "{}")
     except json.JSONDecodeError:
         return {}
-    peers = (data.get("ipv4Unicast") or {}).get("peers") or {}
+    if not isinstance(data, dict):
+        return {}
     out = {}
-    for peer, info in peers.items():
-        state = str(info.get("state", ""))
-        if state == "Established":
-            out[peer] = "Established"
-        elif info.get("peerState") == "Admin" or "Admin" in state:
-            out[peer] = "Shutdown"
-        else:
-            out[peer] = "Down"
+    for family, block in sorted(data.items()):
+        peers = (block or {}).get("peers") if isinstance(block, dict) else None
+        if not isinstance(peers, dict):
+            continue
+        for peer, info in peers.items():
+            info = info if isinstance(info, dict) else {}
+            state = str(info.get("state", ""))
+            if state == "Established":
+                value = "Established"
+            elif info.get("peerState") == "Admin" or "Admin" in state:
+                value = "Shutdown"
+            else:
+                value = "Down"
+            out[peer if family == "ipv4Unicast" else f"{peer}/{family}"] = value
     return out
 
 
@@ -87,7 +97,9 @@ def _router(driver: Driver, router: str, peer_names: dict[str, str]) -> dict:
     snap = {}
     _, summary = driver.exec(router, ["vtysh", "-c", "show bgp summary json"])
     for peer, state in bgp_states(summary).items():
-        snap[f"bgp:{router}~{peer_names.get(peer, peer)}"] = state
+        addr, _, family = peer.partition("/")
+        name = peer_names.get(addr, addr)
+        snap[f"bgp:{router}~{name}/{family}" if family else f"bgp:{router}~{name}"] = state
     for cmd in ("show ip route json", "show ipv6 route json"):
         _, routes = driver.exec(router, ["vtysh", "-c", cmd])
         for prefix, hops in rib(routes).items():
@@ -138,6 +150,7 @@ def snapshot(driver: Driver, inventory: dict, workers: int = 8) -> dict:
     return dict(sorted(snap.items()))
 
 
+UNREADABLE = "<could not read>"
 # Lines of `show running-config` that say nothing about the configuration itself.
 _CONFIG_NOISE = ("Building configuration", "Current configuration", "frr version", "end")
 
@@ -168,7 +181,7 @@ def config_state(driver: Driver, inventory: dict) -> dict:
     def one(router):
         code, text = driver.exec(router, ["vtysh", "-c", "show running-config"])
         lcode, ltext = driver.exec(router, ["ip", "-o", "link", "show"])
-        return router, {"config": running_config(text) if code == 0 else ["<could not read>"],
+        return router, {"config": running_config(text) if code == 0 else [UNREADABLE],
                         "links": links(ltext) if lcode == 0 else {"?": "could not read"}}
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
         return dict(sorted(pool.map(one, inventory["routers"])))
@@ -184,7 +197,11 @@ def config_diff(before: dict, after: dict) -> list[dict]:
         removed = [l for l in bc if l not in ac]
         ifaces = sorted(k for k in set(b.get("links", {})) | set(a.get("links", {}))
                         if b.get("links", {}).get(k) != a.get("links", {}).get(k))
-        if added or removed or ifaces or (bc != ac):
+        unreadable = UNREADABLE in bc or UNREADABLE in ac or "?" in b.get("links", {}) \
+            or "?" in a.get("links", {})
+        if unreadable:
+            added = added or [UNREADABLE]
+        if added or removed or ifaces or (bc != ac) or unreadable:
             out.append({"device": router, "added": added[:20], "removed": removed[:20],
                         "links": {k: [b.get("links", {}).get(k), a.get("links", {}).get(k)]
                                   for k in ifaces},

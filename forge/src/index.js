@@ -48,6 +48,9 @@ function checkKey(key) {
 }
 
 const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
+// The short id people see in the panel and in every comment, so a verdict can be matched to
+// the exact plan it was for.
+const planId = (text) => sha256(text).slice(0, 8);
 
 // As the user: proves they can see the work item, and gives its stable id.
 async function issueOf(issueKey) {
@@ -70,9 +73,17 @@ const stateKey = (issue) => `dry-run-plan-${issue.id}`;
 const readState = async (issue) => (await kvs.get(stateKey(issue))) || {};
 const writeState = (issue, state) => kvs.set(stateKey(issue), state);
 
-// The comment is posted as the app, so it carries only fixed words and numbers: no text from the
-// plan or from the router's replies.
-async function commentVerdict(issue, job) {
+async function postComment(issue, content) {
+  await api.asApp().requestJira(route`/rest/api/3/issue/${issue.key}/comment`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ body: { version: 1, type: 'doc', content } }),
+  });
+}
+
+// Comments are posted as the app, so they carry only fixed words, numbers and hex ids: no text
+// from the plan or from the router's replies.
+async function commentVerdict(issue, job, text) {
   const v = job.result.verdict;
   const status = STATUSES.has(v.status) ? v.status : 'UNKNOWN';
   const n = (list) => (Array.isArray(list) ? list.length : 0);
@@ -85,15 +96,20 @@ async function commentVerdict(issue, job) {
       { type: 'paragraph', content: [{ type: 'text', text: `Dry Run: ${status}. `, marks: [{ type: 'strong' }] },
         text(`${n(v.unexpected)} unexpected change(s), ${n(v.failed_assertions)} must-hold check(s) failed. `
           + `Rollback ${v.rollback_ok === true ? 'proven' : 'not proven'}.`)] },
-      { type: 'paragraph', content: [text(`Receipt ${receipt}. Rehearsed on a lab copy of the network; `
-          + 'open the Dry Run panel for the evidence.')] },
+      { type: 'paragraph', content: [text(`Plan ${planId(text)}, receipt ${receipt}. Rehearsed on a lab copy of the `
+          + 'network; open the Dry Run panel for the evidence. If the plan changes, this verdict no longer applies.')] },
     ],
   };
-  await api.asApp().requestJira(route`/rest/api/3/issue/${issue.key}/comment`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ body }),
-  });
+  await postComment(issue, body.content);
+}
+
+// When a plan that already has a verdict is replaced, say so on the ticket, so an old GO comment
+// is never read as approval of the new plan.
+async function commentPlanChanged(issue, oldText) {
+  await postComment(issue, [{ type: 'paragraph', content: [
+    { type: 'text', text: 'Dry Run: plan changed. ', marks: [{ type: 'strong' }] },
+    { type: 'text', text: `The verdict for plan ${planId(oldText)} no longer applies; the new plan has not been rehearsed yet.` },
+  ] }]);
 }
 
 // ---------- shared operations (panel and actions)
@@ -110,7 +126,9 @@ async function savePlan(issueKey, text, { replace = true, via = 'panel', account
   }
   const check = await runner('/v1/validate', 'POST', { text });
   await writeState(issue, { text, savedAt: Date.now(), savedVia: via, savedBy: accountId, last: null });
-  return { ok: true, devices: check.devices, untestable: check.untestable, hasBackout: check.has_backout };
+  const hadVerdict = state.last && state.last.status === 'done' && state.text && state.text !== text;
+  if (hadVerdict) await commentPlanChanged(issue, state.text);
+  return { ok: true, planId: planId(text), devices: check.devices, untestable: check.untestable, hasBackout: check.has_backout };
 }
 
 async function start(issueKey) {
@@ -122,7 +140,11 @@ async function start(issueKey) {
     text: state.text,
     ticket: { key: issue.key, summary: issue.summary },
   });
-  await writeState(issue, { ...state, last: { jobId: job.id, textSha256: sha256(state.text), status: job.status, startedAt: Date.now() } });
+  // Re-read before writing: if the plan was replaced meanwhile, this job is for the old one.
+  const now = await readState(issue);
+  if (now.text === state.text) {
+    await writeState(issue, { ...now, last: { jobId: job.id, textSha256: sha256(state.text), status: job.status, startedAt: Date.now() } });
+  }
   return job;
 }
 
@@ -145,11 +167,15 @@ async function poll(issueKey, jobId) {
   }
   if (FINAL.has(job.status) && last.jobId === id && !FINAL.has(last.status)) {
     const v = job.result && job.result.verdict;
-    await writeState(issue, {
-      ...state,
-      last: { ...last, status: job.status, verdict: v ? v.status : null, receipt: job.result ? job.result.receipt : null, finishedAt: Date.now() },
-    });
-    if (job.status === 'done') await commentVerdict(issue, job);
+    const now = await readState(issue);              // re-read: never undo a plan saved meanwhile
+    const nowLast = now.last || {};
+    if (now.text === state.text && nowLast.jobId === id && !FINAL.has(nowLast.status)) {
+      await writeState(issue, {
+        ...now,
+        last: { ...nowLast, status: job.status, verdict: v ? v.status : null, receipt: job.result ? job.result.receipt : null, finishedAt: Date.now() },
+      });
+      if (job.status === 'done') await commentVerdict(issue, job, state.text);
+    }
   }
   return job;
 }
@@ -193,15 +219,15 @@ function wrap(fn) {
 resolver.define('getState', wrap(async (req) => {
   const issue = await issueOf(keyOf(req));
   const state = await readState(issue);
-  return { issueKey: issue.key, text: state.text || '', last: state.last || null, demos: DEMOS.map(({ id, title }) => ({ id, title })) };
+  return { issueKey: issue.key, text: state.text || '', planId: state.text ? planId(state.text) : null, last: state.last || null, demos: DEMOS.map(({ id, title }) => ({ id, title })) };
 }));
 const by = (req) => ({ replace: true, via: 'panel', accountId: req.context.accountId || null });
 resolver.define('savePlan', wrap(async (req) => savePlan(keyOf(req), req.payload.text, by(req))));
 resolver.define('loadDemo', wrap(async (req) => {
   const demo = DEMOS.find((d) => d.id === req.payload.demoId);
   if (!demo) throw new UserError('no such demo');
-  await savePlan(keyOf(req), demo.text, by(req));
-  return { text: demo.text };
+  const saved = await savePlan(keyOf(req), demo.text, by(req));
+  return { text: demo.text, planId: saved.planId };
 }));
 resolver.define('start', wrap(async (req) => ({ job: await start(keyOf(req)) })));
 resolver.define('poll', wrap(async (req) => ({ job: await poll(keyOf(req), req.payload.jobId) })));
@@ -244,7 +270,7 @@ export const getChangePlan = action(async (p) => {
   const state = await readState(issue);
   return { issueKey: issue.key, plan: state.text || null, lastRehearsal: state.last || null };
 });
-export const saveChangePlan = action(async (p) => savePlan(keyFrom(p), p.planText, { replace: p.replace === true, via: 'agent' }));
+export const saveChangePlan = action(async (p) => savePlan(keyFrom(p), p.planText, { replace: p.replace === true || p.replace === 'true', via: 'agent' }));
 export const startRehearsal = action(async (p) => {
   const job = await start(keyFrom(p));
   return { ...brief(job), note: 'A rehearsal takes about two minutes. Ask for the result with this job id.' };

@@ -47,6 +47,7 @@ class FakeLab:
         self.bad_lines = set(bad_lines)
         self.flap = flap or {}          # check -> list of values it cycles through on each read
         self.notes = notes              # print FRR 10's "applied with notes" after a commit
+        self.stderr_for = {}            # config line -> what vtysh prints on stderr for it
         self.state = {}
         self.config = {}
         self.ifaces = {}
@@ -82,6 +83,13 @@ class FakeLab:
                 view[key] = values[self.reads % len(values)]
             return view
         return self.state
+
+    def exec_split(self, node, argv, timeout=20):
+        code, out = self.exec(node, argv, timeout)
+        err = ""
+        if argv[:3] == ["vtysh", "-c", "configure terminal"]:
+            err = "\n".join(self.stderr_for.get(l.strip(), "") for l in argv[4::2] if l.strip() in self.stderr_for)
+        return code, out, err
 
     def exec(self, node, argv, timeout=20):
         self.calls.append((node, tuple(argv)))

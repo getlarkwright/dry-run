@@ -192,7 +192,7 @@ function App() {
     const res = await call('savePlan', { text: draft });
     setBusy(false);
     if (res) {
-      setState({ ...state, text: draft, last: null });
+      setState({ ...state, text: draft, planId: res.planId, last: null });
       setJob(null);
       setEditing(false);
     }
@@ -203,7 +203,7 @@ function App() {
     const res = await call('loadDemo', { demoId });
     setBusy(false);
     if (res) {
-      setState({ ...state, text: res.text, last: null });
+      setState({ ...state, text: res.text, planId: res.planId, last: null });
       setJob(null);
     }
   };
@@ -237,6 +237,7 @@ function App() {
       ) : state.text ? (
         <Stack space="space.100">
           <Heading size="small">Change plan</Heading>
+          {state.planId && <Text>Plan id <Strong>{state.planId}</Strong> (every Dry Run comment names the plan it was for)</Text>}
           <CodeBlock text={state.text} language="text" showLineNumbers={false} />
           <ButtonGroup>
             <LoadingButton appearance="primary" isLoading={busy} isDisabled={running} onClick={rehearse}>

@@ -27,7 +27,7 @@ INFO_MARKERS = ("% Configuration applied with notes",)
 # line cannot fake it: FRR starts every echo of a bad line with "% ".
 SENTINEL_CMD = "show version"
 SENTINEL_PREFIX = "FRRouting "
-RUNNER_VERSION = "0.2.0"
+RUNNER_VERSION = "0.2.1"
 
 
 @dataclasses.dataclass
@@ -52,14 +52,18 @@ def _apply(lab, ops: dict[str, DeviceOps], skip: set[str]) -> tuple[list[dict], 
             for line in ops[device].vtysh:
                 argv += ["-c", line]
             argv += ["-c", "end", "-c", SENTINEL_CMD]
-            code, out = lab.exec(device, argv, timeout=30)
-            lines = out.splitlines()
+            code, stdout, stderr = lab.exec_split(device, argv, timeout=30)
+            lines = stdout.splitlines()
             marker = next((i for i, l in enumerate(lines) if l.startswith(SENTINEL_PREFIX)), None)
             reached_end = marker is not None
-            out = "\n".join(lines[:marker] if reached_end else lines)
-            entry["output"] = out.strip()[-2000:]
-            bad = [l.strip() for l in out.splitlines()
+            said = (lines[:marker] if reached_end else lines) + stderr.splitlines()
+            entry["output"] = "\n".join(said).strip()[-2000:]
+            bad = [l.strip() for l in said
                    if l.strip().startswith(ERROR_MARKERS) and not l.strip().startswith(INFO_MARKERS)]
+            # Anything else on stderr (e.g. "ospfd is not running") is treated as a refusal too:
+            # a false NO-GO costs a look; a false GO costs an outage.
+            bad += [l.strip() for l in stderr.splitlines()
+                    if l.strip() and not l.strip().startswith(ERROR_MARKERS + INFO_MARKERS)]
             if not reached_end and bad:
                 # Seen on the lab 12-15: vtysh stops at the first refused line.
                 bad.append("the router stopped at that line, so the rest of the plan never ran")
@@ -165,7 +169,10 @@ def rehearse(raw_change: dict, lab, progress=lambda step: None, timing: Timing |
             config_left = checks.config_diff(baseline_config, checks.config_state(lab, inventory))
             mark("backout_s")
     finally:
-        progress("Removing the lab copy")
+        try:
+            progress("Removing the lab copy")
+        except Exception:               # e.g. a full disk: never let it skip the destroy
+            pass
         lab.destroy()
 
     v = vd.decide(change, baseline, after_change, after_backout, apply_errors, backout_errors, missing,
