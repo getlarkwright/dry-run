@@ -130,6 +130,26 @@ fixed or listed under known limits below.
 - The agent's "replace the saved plan" guard depends on the agent asking first, and on the
   `replace` flag it sends.
 
+## Run it yourself
+
+You need a Linux box with Docker and [containerlab](https://containerlab.dev) (we use 0.83), and a
+user in the `docker` and `clab_admins` groups. Rehearsals need no Atlassian account:
+
+```
+python3 lab/gen_lab.py                       # writes lab/acme-dc/ from the table in gen_lab.py
+cd runner && uv venv .venv && uv pip install --python .venv/bin/python starlette uvicorn "pyjwt[crypto]" httpx
+.venv/bin/python -m dryrun.cli ../evals/cases/02-drain-spine1-from-leaf3.txt   # one rehearsal, about a minute
+.venv/bin/python ../evals/run_evals.py       # all 21 cases, about 25 minutes
+```
+
+Running the lab firewall (`runner/deploy/lab-firewall.sh`, as root) first is strongly advised: it
+keeps lab traffic off your network.
+
+The service that the Jira app calls is `python -m dryrun.server`. It needs `DRYRUN_APP_ID` (your
+Forge app id) and runs as the systemd unit in `runner/deploy/`. The Forge app is in `forge/`: point
+`remotes.runner.baseUrl` in `manifest.yml` at your service, then `forge register`, `forge deploy`
+and `forge install`.
+
 ## Tests
 
 ```
