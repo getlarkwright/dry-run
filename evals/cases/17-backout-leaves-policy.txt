@@ -1,0 +1,18 @@
+# EXPECT: NO-GO
+# WHY: the backout deletes the route-map but leaves the neighbour pointing at it. In FRR a
+#      missing route-map denies everything, so after the "rollback" leaf1 has fewer paths than
+#      before.
+# TITLE: Temporarily filter routes from spine2 to leaf1
+APPLY spine2
+route-map TEMP-FILTER permit 10
+ set metric 200
+exit
+router bgp 65100
+ address-family ipv4 unicast
+  neighbor 10.255.2.1 route-map TEMP-FILTER out
+
+BACKOUT spine2
+no route-map TEMP-FILTER
+
+MAY CHANGE
+rib:leaf1~*

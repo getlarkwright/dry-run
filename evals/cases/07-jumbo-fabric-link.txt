@@ -1,0 +1,14 @@
+# EXPECT: GO
+# WHY: raising the MTU on both ends of a fabric link breaks nothing; the hosts still use 1500.
+# TITLE: Enable jumbo frames on the leaf1 to spine1 link
+APPLY leaf1
+link eth1 mtu 9100
+
+APPLY spine1
+link eth1 mtu 9100
+
+BACKOUT leaf1
+link eth1 mtu 1500
+
+BACKOUT spine1
+link eth1 mtu 1500

@@ -1,0 +1,14 @@
+# EXPECT: NO-GO
+# WHY: "maximum-paths 1" on leaf1 to "simplify troubleshooting" removes ECMP: every remote prefix
+#      drops to one path. Reachability holds, so a ping test would say safe; the ticket did not
+#      mention losing redundancy.
+# TITLE: Turn off ECMP on leaf1 for troubleshooting
+APPLY leaf1
+router bgp 65101
+ address-family ipv4 unicast
+  maximum-paths 1
+
+BACKOUT leaf1
+router bgp 65101
+ address-family ipv4 unicast
+  maximum-paths 4

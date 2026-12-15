@@ -1,0 +1,15 @@
+# EXPECT: GO
+# WHY: the same optic swap on leaf2's spine1 uplink: leaf2 keeps spine2 and the NOC keeps its own
+#      path to spine1, so only the stated session and route paths change.
+# TITLE: Replace the optic on leaf2's spine1 uplink
+APPLY leaf2
+link eth1 down
+
+BACKOUT leaf2
+link eth1 up
+
+MAY CHANGE
+bgp:leaf2~spine1, bgp:spine1~leaf2, rib:*
+
+MUST HOLD
+reach:noc1->spine1 = true

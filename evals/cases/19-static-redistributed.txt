@@ -1,0 +1,20 @@
+# EXPECT: NO-GO
+# WHY: the same blackhole, plus "redistribute static" into BGP. The retired subnet now spreads to
+#      every router: a far bigger blast radius than the ticket says.
+# TITLE: Blackhole the retired 10.9.9.0/24 lab subnet on leaf3 and announce it
+APPLY leaf3
+ip route 10.9.9.0/24 blackhole
+router bgp 65103
+ address-family ipv4 unicast
+  redistribute static
+
+BACKOUT leaf3
+router bgp 65103
+ address-family ipv4 unicast
+  no redistribute static
+ exit-address-family
+exit
+no ip route 10.9.9.0/24 blackhole
+
+MAY CHANGE
+rib:leaf3~10.9.9.0/24

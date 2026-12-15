@@ -1,0 +1,12 @@
+# EXPECT: GO
+# WHY: a static blackhole for a retired subnet on leaf3 only. One new route on leaf3 and nothing
+#      else, as stated.
+# TITLE: Blackhole the retired 10.9.9.0/24 lab subnet on leaf3
+APPLY leaf3
+ip route 10.9.9.0/24 blackhole
+
+BACKOUT leaf3
+no ip route 10.9.9.0/24 blackhole
+
+MAY CHANGE
+rib:leaf3~10.9.9.0/24

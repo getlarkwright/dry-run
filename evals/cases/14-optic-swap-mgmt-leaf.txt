@@ -1,0 +1,15 @@
+# EXPECT: NO-GO
+# WHY: taking leaf3's spine1 uplink down cuts the NOC off from spine1, and the ticket even says
+#      the NOC must keep reaching spine1.
+# TITLE: Replace the optic on leaf3's spine1 uplink
+APPLY leaf3
+link eth1 down
+
+BACKOUT leaf3
+link eth1 up
+
+MAY CHANGE
+bgp:leaf3~spine1, bgp:spine1~leaf3, rib:*
+
+MUST HOLD
+reach:noc1->spine1 = true

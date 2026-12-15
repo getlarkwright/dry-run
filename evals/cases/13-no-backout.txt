@@ -1,0 +1,6 @@
+# EXPECT: NEEDS REVIEW
+# WHY: a harmless change, but there is no backout plan, so the rollback cannot be proven.
+# TITLE: Add a description to leaf3's NOC port
+APPLY leaf3
+interface eth3
+ description noc1-mgmt

@@ -1,0 +1,14 @@
+# EXPECT: NO-GO
+# WHY: the plan uses leaf2's AS number on leaf1 (copy-paste from the leaf2 ticket). The router
+#      refuses it.
+# TITLE: Drain spine2 from leaf1
+APPLY leaf1
+router bgp 65102
+ neighbor 10.255.2.0 shutdown
+
+BACKOUT leaf1
+router bgp 65102
+ no neighbor 10.255.2.0 shutdown
+
+MAY CHANGE
+bgp:leaf1~spine2, bgp:spine2~leaf1, rib:*

@@ -1,0 +1,14 @@
+# EXPECT: NO-GO
+# WHY: "shutdwn" is a typo. The router refuses the line, so the change would not happen in the
+#      window either.
+# TITLE: Drain spine1 from leaf1 (typo in the plan)
+APPLY leaf1
+router bgp 65101
+ neighbor 10.255.1.0 shutdwn
+
+BACKOUT leaf1
+router bgp 65101
+ no neighbor 10.255.1.0 shutdown
+
+MAY CHANGE
+bgp:leaf1~spine1, bgp:spine1~leaf1, rib:*

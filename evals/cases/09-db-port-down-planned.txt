@@ -1,0 +1,12 @@
+# EXPECT: GO
+# WHY: the same port shutdown as case 08, but the ticket states the planned db1 outage, so the
+#      rehearsal matches what was approved. The verdict checks the change against the ticket.
+# TITLE: Planned db1 outage to re-patch its cable
+APPLY leaf2
+link eth3 down
+
+BACKOUT leaf2
+link eth3 up
+
+MAY CHANGE
+reach:*->db1, reach:db1->*, mtu:*->db1, mtu:db1->*, rib:*~10.1.2.*

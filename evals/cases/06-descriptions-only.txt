@@ -1,0 +1,12 @@
+# EXPECT: GO
+# WHY: the safe control. Neighbour descriptions change nothing the lab measures.
+# TITLE: Update BGP neighbour descriptions on spine2
+APPLY spine2
+router bgp 65100
+ neighbor 10.255.2.1 description leaf1-rack-a12
+ neighbor 10.255.2.3 description leaf2-rack-a14
+
+BACKOUT spine2
+router bgp 65100
+ neighbor 10.255.2.1 description leaf1
+ neighbor 10.255.2.3 description leaf2

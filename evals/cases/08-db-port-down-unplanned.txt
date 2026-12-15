@@ -1,0 +1,11 @@
+# EXPECT: NO-GO
+# WHY: shutting the database port takes db1 off the network, and the ticket does not say so.
+# TITLE: Re-patch the database server cable
+APPLY leaf2
+link eth3 down
+
+BACKOUT leaf2
+link eth3 up
+
+MAY CHANGE
+rib:leaf2~10.1.2.0/24
