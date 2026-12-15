@@ -83,7 +83,7 @@ async function postComment(issue, content) {
 
 // Comments are posted as the app, so they carry only fixed words, numbers and hex ids: no text
 // from the plan or from the router's replies.
-async function commentVerdict(issue, job, text) {
+async function commentVerdict(issue, job, planText) {
   const v = job.result.verdict;
   const status = STATUSES.has(v.status) ? v.status : 'UNKNOWN';
   const n = (list) => (Array.isArray(list) ? list.length : 0);
@@ -96,7 +96,7 @@ async function commentVerdict(issue, job, text) {
       { type: 'paragraph', content: [{ type: 'text', text: `Dry Run: ${status}. `, marks: [{ type: 'strong' }] },
         text(`${n(v.unexpected)} unexpected change(s), ${n(v.failed_assertions)} must-hold check(s) failed. `
           + `Rollback ${v.rollback_ok === true ? 'proven' : 'not proven'}.`)] },
-      { type: 'paragraph', content: [text(`Plan ${planId(text)}, receipt ${receipt}. Rehearsed on a lab copy of the `
+      { type: 'paragraph', content: [text(`Plan ${planId(planText)}, receipt ${receipt}. Rehearsed on a lab copy of the `
           + 'network; open the Dry Run panel for the evidence. If the plan changes, this verdict no longer applies.')] },
     ],
   };
