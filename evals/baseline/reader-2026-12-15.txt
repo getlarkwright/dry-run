@@ -1,7 +1,10 @@
 # Reading-only baseline, run 12-15 ~4:05 PM ET.
 # Reader: a fresh Claude Opus 5.5 subagent given reader-prompt.txt only (full starting configs,
 # the exact verdict rules, all 20 tickets with answer key and notes stripped). No tools, no lab.
-# Result: 20 of 20 match the answer key.
+# Result: 20 of 20 matched the answer key as it stood then.
+# Re-scored 2026-12-15 evening: 19 of 20. Case 07's answer was revised to NO-GO (see the case file:
+# the lab links start at MTU 9500, which the router configs do not show). The answers below are
+# unchanged, exactly as the reader gave them.
 01 | GO | leaf1 keeps everything via spine2; only the leaf1/spine1 session and RIB counts change, both allowed, and the backout restores the session
 02 | NO-GO | leaf3 learns spine1's loopback only from spine1 (spine2 rejects it as an AS loop), so reach:noc1->spine1 breaks and that is not in MAY CHANGE
 03 | NO-GO | 1500-byte DF packets to and from db1 no longer fit leaf2 eth3 at MTU 1400, and the ticket has no MAY CHANGE

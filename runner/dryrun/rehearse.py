@@ -21,9 +21,12 @@ ERROR_MARKERS = ("% ", "%Unknown", "%Invalid", "%Ambiguous", "%Command")
 # FRR 10 prints this after a successful commit that had nothing new in it (seen on the lab 12-15,
 # eval case 13). It is a note, not a refusal.
 INFO_MARKERS = ("% Configuration applied with notes",)
-# Run after the plan's lines. If its answer is missing, vtysh stopped early (for example extra
-# "exit" lines took it out of config mode and out of vtysh), so later lines never ran.
-SENTINEL = "DRYRUN-PLAN-END"
+# Run after the plan's lines. If its answer is missing, vtysh stopped early: on the lab (12-15)
+# three "exit" lines quit vtysh with exit code 0 and no message, and the lines after them never
+# ran. FRR 10.7 has no "echo" command, so the marker is the first line of `show version`. A plan
+# line cannot fake it: FRR starts every echo of a bad line with "% ".
+SENTINEL_CMD = "show version"
+SENTINEL_PREFIX = "FRRouting "
 RUNNER_VERSION = "0.2.0"
 
 
@@ -48,16 +51,21 @@ def _apply(lab, ops: dict[str, DeviceOps], skip: set[str]) -> tuple[list[dict], 
             argv = ["vtysh", "-c", "configure terminal"]
             for line in ops[device].vtysh:
                 argv += ["-c", line]
-            argv += ["-c", "end", "-c", f"echo {SENTINEL}"]
+            argv += ["-c", "end", "-c", SENTINEL_CMD]
             code, out = lab.exec(device, argv, timeout=30)
-            reached_end = any(l.strip() == SENTINEL for l in out.splitlines())
-            out = "\n".join(l for l in out.splitlines() if l.strip() != SENTINEL)
+            lines = out.splitlines()
+            marker = next((i for i, l in enumerate(lines) if l.startswith(SENTINEL_PREFIX)), None)
+            reached_end = marker is not None
+            out = "\n".join(lines[:marker] if reached_end else lines)
             entry["output"] = out.strip()[-2000:]
             bad = [l.strip() for l in out.splitlines()
                    if l.strip().startswith(ERROR_MARKERS) and not l.strip().startswith(INFO_MARKERS)]
-            if not reached_end:
-                bad.append("vtysh stopped before the end of the plan (too many 'exit' lines?), "
-                           "so the lines after that never ran")
+            if not reached_end and bad:
+                # Seen on the lab 12-15: vtysh stops at the first refused line.
+                bad.append("the router stopped at that line, so the rest of the plan never ran")
+            elif not reached_end:
+                bad.append("vtysh stopped early with no error (too many 'exit' lines?), so the "
+                           "rest of the plan never ran")
             elif code != 0 and not bad:
                 bad = [f"vtysh exited {code}"]
             errors += [f"{device}: {b}" for b in bad]

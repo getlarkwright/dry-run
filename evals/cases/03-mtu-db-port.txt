@@ -1,9 +1,11 @@
 # EXPECT: NO-GO
 # WHY: everything still pings, but full-size packets to and from db1 die. A plain ping check
 #      would call this safe.
+# NOTE: 2026-12-15, the backout now restores 9500 (the lab links' real starting MTU, see case 07).
+#      The expected verdict did not change.
 # TITLE: Set the database port MTU to 1400 for the new storage VLAN
 APPLY leaf2
 link eth3 mtu 1400
 
 BACKOUT leaf2
-link eth3 mtu 1500
+link eth3 mtu 9500

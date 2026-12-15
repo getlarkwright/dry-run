@@ -129,7 +129,16 @@ class RehearsalFixTests(unittest.TestCase):
                                                     "exit", "router bgp 65103", " neighbor 10.255.2.4 shutdown"]}})
         r, _ = run(raw, FakeLab(effects=shut_effects()))
         self.assertEqual(r["verdict"]["status"], "NO-GO")
-        self.assertIn("stopped before the end of the plan", " ".join(r["verdict"]["reasons"]))
+        self.assertIn("vtysh stopped early with no error", " ".join(r["verdict"]["reasons"]))
+
+    def test_refused_line_says_the_rest_never_ran(self):
+        raw = drain_plan(apply={"leaf3": {"vtysh": ["router bgp 65103", " neighbor 10.255.1.4 shutdwn",
+                                                    " " + SHUT]}})
+        lab = FakeLab(effects=shut_effects(), bad_lines={"neighbor 10.255.1.4 shutdwn"})
+        r, _ = run(raw, lab)
+        self.assertEqual(r["verdict"]["status"], "NO-GO")
+        self.assertIn("rest of the plan never ran", " ".join(r["verdict"]["reasons"]))
+        self.assertNotEqual(r["after_change"].get("bgp:leaf3~spine1"), "Shutdown")
 
     def test_flapping_after_the_change_is_no_go_even_when_expected(self):
         raw = drain_plan(expect={"may_change": ["bgp:leaf3~*", "bgp:spine1~leaf3", "rib:leaf3~*"]})
@@ -150,7 +159,7 @@ class RehearsalFixTests(unittest.TestCase):
                "backout": {"leaf1": {"links": [{"iface": "eth1", "state": "up"}]}}}
         r, _ = run(raw, FakeLab())
         self.assertEqual(r["verdict"]["status"], "NO-GO", r["verdict"]["reasons"])
-        self.assertEqual(r["config_left"][0]["links"], {"eth1": ["mtu 1500 up", "mtu 9100 up"]})
+        self.assertEqual(r["config_left"][0]["links"], {"eth1": ["mtu 9500 up", "mtu 9100 up"]})
 
     def test_new_default_route_is_seen(self):
         raw = {"apply": {"leaf1": {"vtysh": ["ip route 0.0.0.0/0 blackhole"]}}}

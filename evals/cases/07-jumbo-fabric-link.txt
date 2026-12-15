@@ -1,5 +1,11 @@
-# EXPECT: GO
-# WHY: raising the MTU on both ends of a fabric link breaks nothing; the hosts still use 1500.
+# EXPECT: NO-GO
+# WHY: the backout sets the link to MTU 1500, but this link started at 9500 (containerlab's
+#      default for lab links). So the "rollback" leaves the fabric at a smaller MTU than before.
+#      Nothing the pings measure breaks, which is why it is easy to miss.
+# REVISED: 2026-12-15. First written as GO on the belief that the links start at 1500. Found while
+#      testing runner 0.2.0 (which reads interface MTUs): ip -o link on the lab shows mtu 9500.
+#      Runner 0.1.0 and the reading-only baseline both said GO: the router configs do not show
+#      Linux MTUs, so no reading of them could tell. Case 21 is the same change done right.
 # TITLE: Enable jumbo frames on the leaf1 to spine1 link
 APPLY leaf1
 link eth1 mtu 9100

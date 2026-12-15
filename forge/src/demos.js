@@ -13,7 +13,7 @@ export const DEMOS = [
   {
     "id": "03-mtu-db-port",
     "title": "Set the database port MTU to 1400 for the new storage VLAN",
-    "text": "# Set the database port MTU to 1400 for the new storage VLAN\nAPPLY leaf2\nlink eth3 mtu 1400\n\nBACKOUT leaf2\nlink eth3 mtu 1500\n"
+    "text": "# Set the database port MTU to 1400 for the new storage VLAN\nAPPLY leaf2\nlink eth3 mtu 1400\n\nBACKOUT leaf2\nlink eth3 mtu 9500\n"
   },
   {
     "id": "04-backout-wrong-neighbor",

@@ -9,7 +9,7 @@ import pathlib
 
 LAB_DIR = pathlib.Path(__file__).resolve().parents[2] / "lab" / "acme-dc"
 INVENTORY = json.loads((LAB_DIR / "inventory.json").read_text())
-SENTINEL = "DRYRUN-PLAN-END"
+VERSION = "FRRouting 10.7.1_git (fake) on Linux(6.8.0).\nCopyright 1996-2005 Kunihiro Ishiguro, et al."
 ENTERS = ("router", "interface", "route-map")
 
 
@@ -60,7 +60,8 @@ class FakeLab:
         self.state = healthy_state()
         self.config = {r: [l.rstrip() for l in (LAB_DIR / f"{r}.frr.conf").read_text().splitlines()
                            if l.strip() and l.strip() != "!"] for r in INVENTORY["routers"]}
-        self.ifaces = {r: {f"eth{i}": [1500, "up"] for i in (1, 2, 3)} for r in INVENTORY["routers"]}
+        # containerlab's veth default, as seen on the lab 12-15 (not 1500)
+        self.ifaces = {r: {f"eth{i}": [9500, "up"] for i in (1, 2, 3)} for r in INVENTORY["routers"]}
         self.reads = 0
         if self.warmup:
             self._cold = {k: ("Down" if k.startswith("bgp:") else v) for k, v in self.state.items()}
@@ -125,7 +126,7 @@ class FakeLab:
             kind = "mtu" if "-M" in argv else "reach"
             return (0 if view.get(f"{kind}:{node}->{name}") is True else 1), ""
         if argv[:3] == ["vtysh", "-c", "configure terminal"]:
-            assert argv[-4:] == ["-c", "end", "-c", f"echo {SENTINEL}"], argv[-4:]
+            assert argv[-4:] == ["-c", "end", "-c", "show version"], argv[-4:]
             lines = [argv[i + 1].strip() for i in range(3, len(argv) - 4, 2)]
             out, depth = [], 0             # 0 = config mode, -1 = left config mode
             for line in lines:
@@ -137,7 +138,7 @@ class FakeLab:
                     continue
                 if depth < 0 or line in self.bad_lines:
                     out.append(f"% Unknown command: {line}")
-                    continue
+                    return 1, "\n".join(out)            # real vtysh stops at the first refusal
                 if word in ENTERS:
                     depth = 1
                 elif word == "address-family":
@@ -155,14 +156,14 @@ class FakeLab:
             if self.notes:
                 out.append("% Configuration applied with notes:")
                 out.append("No changes found to be committed!")
-            out.append(SENTINEL)
+            out.append(VERSION)
             return (1 if any(l.startswith("% Unknown") for l in out) else 0), "\n".join(out)
         if argv == ["ip", "route", "flush", "cache"]:
             return 0, ""
         if argv[:4] == ["ip", "link", "set", "dev"]:
             key = f"link:{node}:{argv[4]}:{argv[-1]}"
             self.state.update(self.effects.get(key, {}))
-            iface = self.ifaces.setdefault(node, {}).setdefault(argv[4], [1500, "up"])
+            iface = self.ifaces.setdefault(node, {}).setdefault(argv[4], [9500, "up"])
             if "mtu" in argv:
                 iface[0] = int(argv[argv.index("mtu") + 1])
             if argv[-1] in ("up", "down"):

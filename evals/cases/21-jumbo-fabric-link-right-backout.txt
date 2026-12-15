@@ -1,0 +1,14 @@
+# EXPECT: GO
+# WHY: case 07 with the backout fixed: it puts both ends back to 9500, where they started.
+# TITLE: Set the leaf1 to spine1 link to MTU 9100 for the new optics
+APPLY leaf1
+link eth1 mtu 9100
+
+APPLY spine1
+link eth1 mtu 9100
+
+BACKOUT leaf1
+link eth1 mtu 9500
+
+BACKOUT spine1
+link eth1 mtu 9500
