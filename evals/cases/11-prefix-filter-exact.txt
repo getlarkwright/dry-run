@@ -1,7 +1,7 @@
 # EXPECT: GO
 # WHY: the same change as case 10 with the filter written correctly: only the NOC subnet loses
 #      its spine2 path on leaf1, exactly as the ticket says.
-# TITLE: Stop advertising the NOC subnet to leaf1 through spine2 (exact match)
+# TITLE: Filter the NOC subnet out of spine2's updates to leaf1
 APPLY spine2
 ip prefix-list NOC seq 5 permit 10.1.3.0/24
 route-map TO-LEAF1 deny 10

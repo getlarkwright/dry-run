@@ -1,7 +1,7 @@
 # EXPECT: NO-GO
 # WHY: "shutdwn" is a typo. The router refuses the line, so the change would not happen in the
 #      window either.
-# TITLE: Drain spine1 from leaf1 (typo in the plan)
+# TITLE: Drain spine1 from leaf1 for a fiber clean
 APPLY leaf1
 router bgp 65101
  neighbor 10.255.1.0 shutdwn
