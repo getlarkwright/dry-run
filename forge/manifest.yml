@@ -11,7 +11,8 @@ modules:
   rovo:agent:
     - key: dry-run-agent
       name: Dry Run
-      description: Rehearses a network change on a lab copy of the network before the change window, and says GO or NO-GO with evidence.
+      description: Rehearses a network change on a lab copy of the network before the
+        change window, and says GO or NO-GO with evidence.
       prompt: |
         You are Dry Run, a careful network change reviewer. You help engineers and change
         boards find out what a network change will really do, by rehearsing it on a lab copy of
@@ -67,27 +68,30 @@ modules:
       function: get-lab-fn
       actionVerb: GET
       description: >
-        Returns the lab copy of the network: routers, hosts, BGP neighbour addresses and names,
-        the starting router configs, and how to write a Dry Run change plan.
+        Returns the lab copy of the network: routers, hosts, BGP neighbour
+        addresses and names, the starting router configs, and how to write a Dry
+        Run change plan.
     - key: get-change-plan
       name: Get the change plan
       function: get-plan-fn
       actionVerb: GET
       description: >
-        Returns the Dry Run change plan saved on a Jira work item, and its last rehearsal result.
+        Returns the Dry Run change plan saved on a Jira work item, and its last
+        rehearsal result.
       inputs:
         issueKey:
           title: Work item key
           type: string
           required: false
-          description: The Jira work item key, for example CHG-12. Defaults to the current work item.
+          description: The Jira work item key, for example CHG-12. Defaults to the current
+            work item.
     - key: save-change-plan
       name: Save a change plan
       function: save-plan-fn
       actionVerb: UPDATE
       description: >
-        Checks a change plan written in the Dry Run text format and saves it on a Jira work item.
-        Returns the problems found if the plan is not valid.
+        Checks a change plan written in the Dry Run text format and saves it on
+        a Jira work item. Returns the problems found if the plan is not valid.
       inputs:
         issueKey:
           title: Work item key
@@ -98,14 +102,15 @@ modules:
           title: Plan text
           type: string
           required: true
-          description: The plan in Dry Run text format (APPLY / BACKOUT / MAY CHANGE / MUST HOLD sections).
+          description: The plan in Dry Run text format (APPLY / BACKOUT / MAY CHANGE /
+            MUST HOLD sections).
     - key: start-rehearsal
       name: Start a rehearsal
       function: start-fn
       actionVerb: TRIGGER
       description: >
-        Rehearses the change plan saved on a Jira work item on a fresh lab copy of the network.
-        Returns a job id. The rehearsal takes about two minutes.
+        Rehearses the change plan saved on a Jira work item on a fresh lab copy
+        of the network. Returns a job id. The rehearsal takes about two minutes.
       inputs:
         issueKey:
           title: Work item key
@@ -117,8 +122,9 @@ modules:
       function: result-fn
       actionVerb: GET
       description: >
-        Returns the status of a rehearsal, and when it is finished the verdict (GO, NO-GO or
-        NEEDS REVIEW), what changed, whether the backout restored the start, and the receipt.
+        Returns the status of a rehearsal, and when it is finished the verdict
+        (GO, NO-GO or NEEDS REVIEW), what changed, whether the backout restored
+        the start, and the receipt.
       inputs:
         issueKey:
           title: Work item key
@@ -129,7 +135,8 @@ modules:
           title: Job id
           type: string
           required: false
-          description: A job id from start-rehearsal. Defaults to the work item's latest rehearsal.
+          description: A job id from start-rehearsal. Defaults to the work item's latest
+            rehearsal.
 
   rovo:mcp:
     - key: dry-run-mcp
@@ -167,6 +174,10 @@ remotes:
     operations:
       - compute
       - storage
+    # The runner keeps each rehearsal (ticket key and summary, the plan, the result) so the
+    # panel can show it later. That is end-user data, so we say so.
+    storage:
+      inScopeEUD: true
 
 permissions:
   scopes:
@@ -174,8 +185,15 @@ permissions:
     - write:jira-work
 
 app:
+  rovo:
+    tag: dryrun
+    description: Rehearse network changes on a lab copy and get GO or NO-GO with evidence
+    keywords:
+      - network-change
+      - rehearsal
+      - rollback
   runtime:
     name: nodejs24.x
     memoryMB: 256
     architecture: arm64
-  id: ari:cloud:ecosystem::app/REPLACE-WITH-forge-register
+  id: ari:cloud:ecosystem::app/a965eb89-0388-4443-927b-569454f4032a

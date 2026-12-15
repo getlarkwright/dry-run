@@ -117,7 +117,8 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     app_id = os.environ["DRYRUN_APP_ID"]
     data_dir = pathlib.Path(os.environ.get("DRYRUN_DATA", "/var/lib/dryrun"))
-    app = create_app(Service(data_dir, ContainerLab()), FitVerifier(app_id))
+    lab = ContainerLab(sudo=os.environ.get("DRYRUN_SUDO") == "1")   # clab_admins members need no sudo
+    app = create_app(Service(data_dir, lab), FitVerifier(app_id))
     uvicorn.run(app, host=os.environ.get("DRYRUN_BIND", "127.0.0.1"),
                 port=int(os.environ.get("DRYRUN_PORT", "8787")), proxy_headers=True,
                 forwarded_allow_ips=os.environ.get("DRYRUN_PROXY_IPS", "127.0.0.1"),
