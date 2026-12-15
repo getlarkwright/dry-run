@@ -81,7 +81,10 @@ def _router(driver: Driver, router: str, peer_names: dict[str, str]) -> dict:
 def _ping(driver: Driver, src: str, dst_ip: str, mtu: bool) -> bool:
     argv = ["ping", "-c", PING_COUNT, "-W", PING_WAIT_S, "-q"]
     if mtu:
-        argv += ["-M", "do", "-s", MTU_PAYLOAD]
+        # probe = set don't-fragment but ignore the host's cached path MTU. With "-M do", a host
+        # remembers a smaller path MTU for 10 minutes after a change, so a correct backout would
+        # still look broken. We measure the path, not the host's memory of it.
+        argv += ["-M", "probe", "-s", MTU_PAYLOAD]
     code, _ = driver.exec(src, argv + [dst_ip], timeout=10)
     return code == 0
 
