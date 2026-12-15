@@ -1,10 +1,12 @@
 """One rehearsal: fresh lab, baseline, change, after, backout, back to baseline?, verdict, receipt.
 
     baseline       the lab must come up healthy and steady, or the run stops with a lab error
-    after change   wait until the lab is steady (no change for `quiet_s`), up to `change_max_s`
-    after backout  wait until the lab matches the baseline again, up to `backout_max_s`.
-                   Not matching by then means the backout did not restore it: waiting never
-                   hides a failure, it only gives slow protocols time.
+    after change   wait until the lab is steady (no change for `quiet_s`), up to `change_max_s`.
+                   Still changing by then is a NO-GO: the change left the network unsettled.
+    after backout  wait until the lab matches the baseline and STAYS there for `quiet_s`, up to
+                   `backout_max_s`. Then the routers' running config and interfaces must match
+                   the baseline's too. Anything short of that means the rollback is not proven:
+                   waiting never hides a failure, it only gives slow protocols time.
 """
 import dataclasses
 import hashlib
@@ -16,7 +18,13 @@ from .change import Change, DeviceOps, parse
 from .lab import LabError
 
 ERROR_MARKERS = ("% ", "%Unknown", "%Invalid", "%Ambiguous", "%Command")
-RUNNER_VERSION = "0.1.0"
+# FRR 10 prints this after a successful commit that had nothing new in it (seen on the lab 12-15,
+# eval case 13). It is a note, not a refusal.
+INFO_MARKERS = ("% Configuration applied with notes",)
+# Run after the plan's lines. If its answer is missing, vtysh stopped early (for example extra
+# "exit" lines took it out of config mode and out of vtysh), so later lines never ran.
+SENTINEL = "DRYRUN-PLAN-END"
+RUNNER_VERSION = "0.2.0"
 
 
 @dataclasses.dataclass
@@ -40,11 +48,17 @@ def _apply(lab, ops: dict[str, DeviceOps], skip: set[str]) -> tuple[list[dict], 
             argv = ["vtysh", "-c", "configure terminal"]
             for line in ops[device].vtysh:
                 argv += ["-c", line]
-            argv += ["-c", "end"]
+            argv += ["-c", "end", "-c", f"echo {SENTINEL}"]
             code, out = lab.exec(device, argv, timeout=30)
+            reached_end = any(l.strip() == SENTINEL for l in out.splitlines())
+            out = "\n".join(l for l in out.splitlines() if l.strip() != SENTINEL)
             entry["output"] = out.strip()[-2000:]
-            bad = [l.strip() for l in out.splitlines() if l.strip().startswith(ERROR_MARKERS)]
-            if code != 0 and not bad:
+            bad = [l.strip() for l in out.splitlines()
+                   if l.strip().startswith(ERROR_MARKERS) and not l.strip().startswith(INFO_MARKERS)]
+            if not reached_end:
+                bad.append("vtysh stopped before the end of the plan (too many 'exit' lines?), "
+                           "so the lines after that never ran")
+            elif code != 0 and not bad:
                 bad = [f"vtysh exited {code}"]
             errors += [f"{device}: {b}" for b in bad]
         for link in ops[device].links:
@@ -63,21 +77,21 @@ def _apply(lab, ops: dict[str, DeviceOps], skip: set[str]) -> tuple[list[dict], 
 
 
 def _settle(snap_fn, timing: Timing, max_s: float, sleep, clock, target: dict | None = None):
-    """Poll until steady for quiet_s (or until equal to target, if given). Returns (snap, steady)."""
+    """Poll until the lab has not changed for quiet_s (and, if a target is given, equals it the
+    whole time). Returns (last snapshot, settled?). One matching read is not enough: a lab that
+    touches the target and then moves away again is not restored."""
     start = clock()
     last = snap_fn()
-    steady_since = clock()
+    same_since = clock()
     while True:
-        if target is not None and last == target:
-            return last, True
-        if target is None and clock() - steady_since >= timing.quiet_s:
+        if clock() - same_since >= timing.quiet_s and (target is None or last == target):
             return last, True
         if clock() - start >= max_s:
             return last, False
         sleep(timing.poll_s)
         now = snap_fn()
         if now != last:
-            steady_since = clock()
+            same_since = clock()
         last = now
 
 
@@ -123,6 +137,7 @@ def rehearse(raw_change: dict, lab, progress=lambda step: None, timing: Timing |
                 raise LabError("the lab did not come up healthy: "
                                + ", ".join(problems[:5] or ["it never settled"]))
             sleep(timing.poll_s)
+        baseline_config = checks.config_state(lab, inventory)
         mark("baseline_s")
 
         progress("Applying the change")
@@ -132,26 +147,28 @@ def rehearse(raw_change: dict, lab, progress=lambda step: None, timing: Timing |
         mark("change_s")
 
         after_backout, backout_log, backout_errors, backout_steady = None, [], [], None
+        config_left = []
         if change.backout:
             progress("Running the backout plan")
             backout_log, backout_errors = _apply(lab, change.backout, skip)
             progress("Checking the lab is back to where it started")
             after_backout, backout_steady = _settle(snap_fn, timing, timing.backout_max_s, sleep,
                                                     clock, target=baseline)
+            config_left = checks.config_diff(baseline_config, checks.config_state(lab, inventory))
             mark("backout_s")
     finally:
         progress("Removing the lab copy")
         lab.destroy()
 
-    v = vd.decide(change, baseline, after_change, after_backout, apply_errors, backout_errors, missing)
-    if not change_steady:
-        v.reasons.append("note: the lab was still changing when the after-change checks were read")
+    v = vd.decide(change, baseline, after_change, after_backout, apply_errors, backout_errors, missing,
+                  change_settled=change_steady, backout_settled=backout_steady,
+                  config_left=config_left, settle_s=timing.change_max_s)
     result = {
         "runner": RUNNER_VERSION, "lab": {"name": lab.name, **versions},
         "change_hash": change_hash(raw_change), "change": raw_change,
         "started_at": round(started_at, 3), "finished_at": round(wall(), 3), "timings": times,
         "baseline": baseline, "after_change": after_change, "after_backout": after_backout,
-        "apply_log": apply_log, "backout_log": backout_log,
+        "apply_log": apply_log, "backout_log": backout_log, "config_left": config_left,
         "untestable": missing, "verdict": v.as_dict(),
     }
     result["receipt"] = hashlib.sha256(canonical(result).encode()).hexdigest()

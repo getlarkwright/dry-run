@@ -67,10 +67,21 @@ class ParserTests(unittest.TestCase):
             "10.1.1.0/24": [{"selected": True, "nexthops": [{"directlyConnected": True}]}],
             "10.9.9.0/24": [{"selected": False, "nexthops": [{"fib": True}]}],
             "10.8.8.0/24": [{"selected": True, "nexthops": [{"fib": False, "active": False}]}],
-            "172.20.20.0/24": [{"selected": True, "nexthops": [{"fib": True}]}],
+            "172.31.254.0/24": [{"selected": True, "nexthops": [{"directlyConnected": True}]}],
+            "198.51.100.0/24": [{"selected": True, "nexthops": [{"fib": True}]}],
             "0.0.0.0/0": [{"selected": True, "nexthops": [{"fib": True}]}],
             "garbage": [{"selected": True}]})
-        self.assertEqual(checks.rib(out), {"10.1.3.0/24": 2, "10.1.1.0/24": 1, "10.8.8.0/24": 0})
+        # Every prefix counts (a new default route or a 192.168 route is a change), except the
+        # lab's management network, which is not part of the network under test.
+        self.assertEqual(checks.rib(out), {"10.1.3.0/24": 2, "10.1.1.0/24": 1, "10.8.8.0/24": 0,
+                                           "198.51.100.0/24": 1, "0.0.0.0/0": 1})
+
+    def test_rib_ipv6_skips_link_local(self):
+        out = json.dumps({"fe80::/64": [{"selected": True, "nexthops": [{"fib": True}] * 3}],
+                          "2001:db8::/64": [{"selected": True, "nexthops": [{"fib": True}]}],
+                          "::/0": [{"selected": True, "nexthops": [{"fib": True}]}]})
+        self.assertEqual(checks.rib(out), {"2001:db8::/64": 1, "::/0": 1})
+        self.assertEqual(checks.rib("[1, 2]"), {})
 
     def test_snapshot_of_healthy_fake_matches_state(self):
         lab = FakeLab()

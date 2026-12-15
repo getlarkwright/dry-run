@@ -32,7 +32,10 @@ class FitVerifier:
             raise ValueError("app id must look like ari:cloud:ecosystem::app/<uuid>")
         self.app_id = app_id
         self.leeway = leeway_s
-        self.jwks = jwks_client or jwt.PyJWKClient(jwks_url, cache_keys=True, lifespan=3600, timeout=10)
+        # The key set is cached for an hour (lifespan); keys are not cached on their own, so a key
+        # Atlassian drops from the set stops being trusted within the hour, not at restart.
+        self.jwks = jwks_client or jwt.PyJWKClient(jwks_url, cache_keys=False, cache_jwk_set=True,
+                                                   lifespan=3600, timeout=10)
 
     def verify(self, authorization: str | None) -> Caller:
         if not authorization or not authorization.startswith("Bearer "):

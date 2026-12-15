@@ -3,6 +3,7 @@
 A job belongs to the Forge installation that asked for it. Another installation gets "not found"
 for it, the same answer as for an id that never existed.
 """
+import hashlib
 import json
 import logging
 import os
@@ -21,7 +22,10 @@ log = logging.getLogger("dryrun")
 JOB_ID_RE = re.compile(r"^[a-f0-9]{24}$")
 MAX_QUEUE = 25
 MAX_OPEN_PER_INSTALLATION = 2
+MAX_PER_INSTALLATION_PER_DAY = 30
 KEEP_DAYS = 75
+MAX_KEPT_JOBS = 3000                 # finished jobs kept on disk and in memory, oldest go first
+LAB_FAILED = "the lab failed, not your change; try again in a few minutes"
 
 
 class Busy(Exception):
@@ -37,6 +41,7 @@ class Service:
         self.q: queue.Queue[str] = queue.Queue()
         self.lock = threading.Lock()
         self.jobs: dict[str, dict] = {}
+        self.worker_error: str | None = None
         self._load()
         self.worker = None
         if start_worker:
@@ -51,6 +56,19 @@ class Service:
         tmp = self._path(job["id"]).with_suffix(".tmp")
         tmp.write_text(json.dumps(job, sort_keys=True))
         os.replace(tmp, self._path(job["id"]))
+
+    def _prune(self) -> None:
+        """Drop finished jobs past KEEP_DAYS, then the oldest past MAX_KEPT_JOBS."""
+        cutoff = time.time() - KEEP_DAYS * 86400
+        with self.lock:
+            done = sorted((j for j in self.jobs.values() if j["status"] in ("done", "error")),
+                          key=lambda j: j["submitted_at"])
+            drop = [j for j in done if j["submitted_at"] < cutoff]
+            keep = [j for j in done if j["submitted_at"] >= cutoff]
+            drop += keep[:max(0, len(keep) - MAX_KEPT_JOBS)]
+            for job in drop:
+                self.jobs.pop(job["id"], None)
+                self._path(job["id"]).unlink(missing_ok=True)
 
     def _load(self) -> None:
         cutoff = time.time() - KEEP_DAYS * 86400
@@ -69,6 +87,10 @@ class Service:
         for job in sorted(self.jobs.values(), key=lambda j: j["submitted_at"]):
             if job["status"] == "queued":
                 self.q.put(job["id"])
+        self._prune()
+
+    def healthy(self) -> bool:
+        return self.worker_error is None and (self.worker is None or self.worker.is_alive())
 
     # ---- public API
     def lab_info(self) -> dict:
@@ -85,7 +107,10 @@ class Service:
         return {"ok": True, "devices": sorted(change.devices()), "untestable": missing,
                 "has_backout": bool(change.backout)}
 
-    def submit(self, caller, raw: dict, ticket: dict) -> dict:
+    def submit(self, caller, raw: dict, ticket: dict, text: str | None = None) -> dict:
+        """Queue a rehearsal. `text` is the plan as typed, when it came as text: its hash goes back
+        with the job so the app can check a result belongs to the plan it is showing."""
+        text_sha256 = hashlib.sha256(text.encode()).hexdigest() if isinstance(text, str) else None
         self.validate(raw)                       # ChangeError goes back to the caller as a 400
         with self.lock:
             open_jobs = [j for j in self.jobs.values() if j["status"] in ("queued", "running")]
@@ -94,8 +119,15 @@ class Service:
             mine = [j for j in open_jobs if j["owner"] == caller.installation_id]
             if len(mine) >= MAX_OPEN_PER_INSTALLATION:
                 raise Busy("this site already has rehearsals waiting; wait for them to finish")
+            day_ago = time.time() - 86400
+            today = sum(1 for j in self.jobs.values()
+                        if j["owner"] == caller.installation_id and j["submitted_at"] >= day_ago)
+            if today >= MAX_PER_INSTALLATION_PER_DAY:
+                raise Busy(f"this site has used its {MAX_PER_INSTALLATION_PER_DAY} rehearsals for "
+                           f"the last 24 hours")
             job = {"id": secrets.token_hex(12), "owner": caller.installation_id,
-                   "ticket": ticket, "change": raw, "status": "queued", "step": "Waiting for the lab",
+                   "ticket": ticket, "change": raw, "text_sha256": text_sha256,
+                   "status": "queued", "step": "Waiting for the lab",
                    "submitted_at": round(time.time(), 3), "result": None, "error": None}
             self.jobs[job["id"]] = job
             self._save(job)
@@ -113,7 +145,8 @@ class Service:
             return self.public(job)
 
     def public(self, job: dict) -> dict:
-        out = {k: job[k] for k in ("id", "status", "step", "submitted_at", "ticket", "error")}
+        out = {k: job.get(k) for k in ("id", "status", "step", "submitted_at", "ticket", "error",
+                                       "text_sha256")}
         out["result"] = job["result"]
         if job["status"] == "queued":
             waiting = sorted((j for j in self.jobs.values() if j["status"] in ("queued", "running")),
@@ -140,9 +173,9 @@ class Service:
             log.info("done %s %s", job_id, result["verdict"]["status"])
         except ChangeError as e:
             self._set(job_id, status="error", step="Stopped", error=f"the change plan is not valid: {e}")
-        except LabError as e:
-            self._set(job_id, status="error", step="Stopped", error=f"the lab failed, not your change: {e}")
+        except LabError as e:                                # detail to the log, not the user
             log.warning("lab error %s: %s", job_id, e)
+            self._set(job_id, status="error", step="Stopped", error=LAB_FAILED)
         except Exception:                                    # never let one job kill the worker
             log.exception("unexpected error in %s", job_id)
             self._set(job_id, status="error", step="Stopped", error="the runner hit an internal error")
@@ -152,5 +185,18 @@ class Service:
             job_id = self.q.get()
             try:
                 self.run_one(job_id)
+                self.worker_error = None
+            except Exception as e:      # e.g. the disk is full and even the error could not be saved
+                log.exception("worker could not finish %s", job_id)
+                self.worker_error = type(e).__name__
+                with self.lock:
+                    job = self.jobs.get(job_id)
+                    if job and job["status"] in ("queued", "running"):
+                        job.update(status="error", step="Stopped",
+                                   error="the runner could not save this rehearsal; try again later")
             finally:
                 self.q.task_done()
+            try:
+                self._prune()
+            except OSError:
+                log.exception("prune failed")

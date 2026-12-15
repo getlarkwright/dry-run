@@ -48,10 +48,12 @@ def create_app(service: Service, verifier: FitVerifier) -> Starlette:
         length = request.headers.get("content-length")
         if length and (not length.isdigit() or int(length) > MAX_BODY):
             raise ValueError("request body is too large")
-        body = await request.body()
-        if len(body) > MAX_BODY:
-            raise ValueError("request body is too large")
-        data = json.loads(body or b"{}")
+        body = bytearray()
+        async for chunk in request.stream():          # stop reading as soon as it is too big
+            body += chunk
+            if len(body) > MAX_BODY:
+                raise ValueError("request body is too large")
+        data = json.loads(bytes(body) or b"{}")
         if not isinstance(data, dict):
             raise ValueError("request body must be a JSON object")
         return data
@@ -71,12 +73,18 @@ def create_app(service: Service, verifier: FitVerifier) -> Starlette:
                 return _err(400, "request body is not valid JSON")
             except ValueError as e:
                 return _err(400, str(e))
+            except RecursionError:
+                return _err(400, "request body is nested too deeply")
             except Busy as e:
                 return _err(429, str(e))
+            except Exception:                             # Forge wants JSON on every error
+                log.exception("unexpected error")
+                return _err(500, "internal error")
         return wrapped
 
     async def health(request: Request):
-        return JSONResponse({"ok": True})
+        ok = service.healthy()
+        return JSONResponse({"ok": ok}, status_code=200 if ok else 503)
 
     async def lab(request: Request, caller):
         return JSONResponse(service.lab_info())
@@ -87,7 +95,9 @@ def create_app(service: Service, verifier: FitVerifier) -> Starlette:
 
     async def submit(request: Request, caller):
         data = await body_of(request)
-        job = await run_in_threadpool(service.submit, caller, _plan(data), _ticket(data.get("ticket")))
+        text = data.get("text") if isinstance(data.get("text"), str) else None
+        job = await run_in_threadpool(service.submit, caller, _plan(data), _ticket(data.get("ticket")),
+                                      text)
         return JSONResponse(job, status_code=202)
 
     async def status(request: Request, caller):

@@ -6,18 +6,25 @@ Check names (the ticket's `may_change` patterns match these):
     mtu:web1->db1             True if a full 1500-byte packet gets through with don't-fragment set
     bgp:leaf3~spine1          the BGP session state: Established, Down or Shutdown
                               (the neighbour by name when the lab knows it, else its address)
-    rib:leaf1~10.1.3.0/24     how many working next hops the router has for that prefix
+    rib:leaf1~10.1.3.0/24     how many working next hops the router has for that prefix (IPv4 and
+                              IPv6, every prefix: a new default route shows up too)
 
 Values are normalised so a healthy lab gives the same snapshot every time: a BGP session that is
-flapping between Active and Connect is just Down, and only 10.0.0.0/8 routes count (the lab's
-management network is not part of the change).
+flapping between Active and Connect is just Down. Two kinds of route are left out because they
+are not part of the network under test: the lab's management network, and IPv6 link-local
+(fe80::/10, which every interface has).
+
+`config_state` is read separately, before the change and after the backout: each router's running
+config and its interfaces' MTU and up/down state. A backout only counts as proven when those match
+too, so config a backout forgot to remove is caught even when it changes nothing the pings see.
 """
 import concurrent.futures
 import ipaddress
 import json
 from typing import Protocol
 
-LAB_NET = ipaddress.ip_network("10.0.0.0/8")
+MGMT_NET = ipaddress.ip_network("172.31.254.0/24")
+LINK_LOCAL6 = ipaddress.ip_network("fe80::/10")
 PING_COUNT, PING_WAIT_S = "2", "1"
 MTU_PAYLOAD = "1472"          # 1472 + 8 ICMP + 20 IP = 1500
 
@@ -46,16 +53,25 @@ def bgp_states(summary_json: str) -> dict[str, str]:
     return out
 
 
+def _ignored(net) -> bool:
+    for skip in (MGMT_NET, LINK_LOCAL6):
+        if net.version == skip.version and net.subnet_of(skip):
+            return True
+    return False
+
+
 def rib(route_json: str) -> dict[str, int]:
-    """`show ip route json` -> {prefix: number of installed next hops}, lab prefixes only."""
+    """`show ip route json` or `show ipv6 route json` -> {prefix: number of installed next hops}."""
     try:
         data = json.loads(route_json or "{}")
     except json.JSONDecodeError:
         return {}
+    if not isinstance(data, dict):
+        return {}
     out = {}
     for prefix, entries in data.items():
         try:
-            if not ipaddress.ip_network(prefix).subnet_of(LAB_NET):
+            if _ignored(ipaddress.ip_network(prefix)):
                 continue
         except (ValueError, TypeError):
             continue
@@ -72,9 +88,10 @@ def _router(driver: Driver, router: str, peer_names: dict[str, str]) -> dict:
     _, summary = driver.exec(router, ["vtysh", "-c", "show bgp summary json"])
     for peer, state in bgp_states(summary).items():
         snap[f"bgp:{router}~{peer_names.get(peer, peer)}"] = state
-    _, routes = driver.exec(router, ["vtysh", "-c", "show ip route json"])
-    for prefix, hops in rib(routes).items():
-        snap[f"rib:{router}~{prefix}"] = hops
+    for cmd in ("show ip route json", "show ipv6 route json"):
+        _, routes = driver.exec(router, ["vtysh", "-c", cmd])
+        for prefix, hops in rib(routes).items():
+            snap[f"rib:{router}~{prefix}"] = hops
     return snap
 
 
@@ -119,6 +136,60 @@ def snapshot(driver: Driver, inventory: dict, workers: int = 8) -> dict:
         for fut, key in pings.items():
             snap[key] = fut.result()
     return dict(sorted(snap.items()))
+
+
+# Lines of `show running-config` that say nothing about the configuration itself.
+_CONFIG_NOISE = ("Building configuration", "Current configuration", "frr version", "end")
+
+
+def running_config(text: str) -> list[str]:
+    return [l.rstrip() for l in text.splitlines()
+            if l.strip() and l.strip() != "!" and not l.strip().startswith(_CONFIG_NOISE)]
+
+
+def links(ip_link_text: str) -> dict[str, str]:
+    """`ip -o link show` -> {iface: "mtu N up|down"} for the lab's data ports (not eth0)."""
+    out = {}
+    for line in ip_link_text.splitlines():
+        parts = line.split()
+        if len(parts) < 5 or not parts[0].rstrip(":").isdigit():
+            continue
+        name = parts[1].rstrip(":").split("@")[0]
+        if name == "eth0" or not (name.startswith("eth") or name == "lo"):
+            continue
+        flags = parts[2].strip("<>").split(",")
+        mtu = parts[parts.index("mtu") + 1] if "mtu" in parts else "?"
+        out[name] = f"mtu {mtu} {'up' if 'UP' in flags else 'down'}"
+    return out
+
+
+def config_state(driver: Driver, inventory: dict) -> dict:
+    """{router: {"config": [lines], "links": {iface: "mtu N up|down"}}} for every router."""
+    def one(router):
+        code, text = driver.exec(router, ["vtysh", "-c", "show running-config"])
+        lcode, ltext = driver.exec(router, ["ip", "-o", "link", "show"])
+        return router, {"config": running_config(text) if code == 0 else ["<could not read>"],
+                        "links": links(ltext) if lcode == 0 else {"?": "could not read"}}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+        return dict(sorted(pool.map(one, inventory["routers"])))
+
+
+def config_diff(before: dict, after: dict) -> list[dict]:
+    """What a backout left behind: config lines added or missing, and interfaces that differ."""
+    out = []
+    for router in sorted(set(before) | set(after)):
+        b, a = before.get(router, {}), after.get(router, {})
+        bc, ac = b.get("config", []), a.get("config", [])
+        added = [l for l in ac if l not in bc]
+        removed = [l for l in bc if l not in ac]
+        ifaces = sorted(k for k in set(b.get("links", {})) | set(a.get("links", {}))
+                        if b.get("links", {}).get(k) != a.get("links", {}).get(k))
+        if added or removed or ifaces or (bc != ac):
+            out.append({"device": router, "added": added[:20], "removed": removed[:20],
+                        "links": {k: [b.get("links", {}).get(k), a.get("links", {}).get(k)]
+                                  for k in ifaces},
+                        "reordered": not added and not removed and bc != ac})
+    return out
 
 
 def healthy(snap: dict, inventory: dict) -> list[str]:

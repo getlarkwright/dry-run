@@ -1,14 +1,19 @@
 // Dry Run: Forge backend for the issue panel and the Rovo actions.
 //
-// The plan lives on the work item as an entity property ("dry-run"), so it travels with the
-// ticket and needs no storage of our own. Rehearsals run on the Dry Run runner through Forge
-// Remote; Atlassian signs every call and the runner refuses anything unsigned.
+// The plan and its last rehearsal live in the app's own storage (Forge KVS), keyed by the work
+// item's id. Not in an issue property: anyone with edit access can rewrite those through the
+// REST API, and a forged "last rehearsal" could put GO next to a plan that never ran (review
+// 12-15). A result is only shown or posted when the runner says it was for this ticket and for
+// this exact plan text (sha256). Rehearsals run on the Dry Run runner through Forge Remote;
+// Atlassian signs every call and the runner refuses anything unsigned.
 import Resolver from '@forge/resolver';
 import api, { route, invokeRemote } from '@forge/api';
+import { kvs } from '@forge/kvs';
+import { createHash } from 'node:crypto';
 import { DEMOS } from './demos.js';
 import { describeChange } from './shared/labels.js';
 
-const PROP = 'dry-run';
+const STATUSES = new Set(['GO', 'NO-GO', 'NEEDS REVIEW']);
 const KEY_RE = /^[A-Z][A-Z0-9_]{0,19}-[0-9]{1,9}$/;
 const JOB_RE = /^[a-f0-9]{24}$/;
 const FINAL = new Set(['done', 'error']);
@@ -42,48 +47,56 @@ function checkKey(key) {
   return key;
 }
 
-async function readState(issueKey) {
-  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/properties/${PROP}`);
-  if (res.status === 404) {
-    // Either no plan yet, or no such work item / no access. Tell those apart.
-    const issue = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}?fields=summary`);
-    if (!issue.ok) throw new UserError(`cannot open ${issueKey}`);
-    return {};
-  }
-  if (!res.ok) throw new UserError(`cannot read the Dry Run plan on ${issueKey} (${res.status})`);
+const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+// As the user: proves they can see the work item, and gives its stable id.
+async function issueOf(issueKey) {
+  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${checkKey(issueKey)}?fields=summary`);
+  if (!res.ok) throw new UserError(`cannot open ${issueKey}`);
   const data = await res.json();
-  return data.value || {};
+  return { id: String(data.id), key: data.key || issueKey, summary: (data.fields && data.fields.summary) || '' };
 }
 
-async function writeState(issueKey, state) {
-  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/properties/${PROP}`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(state),
-  });
-  if (!res.ok) throw new UserError(`cannot save on ${issueKey} (${res.status}); do you have edit access?`);
+// Saving a plan or starting a rehearsal (which posts a comment) needs edit access to the item.
+async function requireEdit(issue) {
+  const res = await api.asUser().requestJira(
+    route`/rest/api/3/mypermissions?issueKey=${issue.key}&permissions=EDIT_ISSUES`);
+  const data = res.ok ? await res.json() : {};
+  const edit = data.permissions && data.permissions.EDIT_ISSUES;
+  if (!edit || !edit.havePermission) throw new UserError(`you need edit access to ${issue.key} to do that`);
 }
 
-async function summaryOf(issueKey) {
-  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}?fields=summary`);
-  if (!res.ok) return '';
+async function whoAmI() {
+  const res = await api.asUser().requestJira(route`/rest/api/3/myself`);
+  if (!res.ok) return null;
   const data = await res.json();
-  return (data.fields && data.fields.summary) || '';
+  return data.accountId || null;
 }
 
-async function commentVerdict(issueKey, job) {
+const stateKey = (issue) => `dry-run-plan-${issue.id}`;
+const readState = async (issue) => (await kvs.get(stateKey(issue))) || {};
+const writeState = (issue, state) => kvs.set(stateKey(issue), state);
+
+// The comment is posted as the app, so it carries only fixed words and numbers: no text from the
+// plan or from the router's replies.
+async function commentVerdict(issue, job) {
   const v = job.result.verdict;
-  const first = (v.reasons && v.reasons[0]) || '';
+  const status = STATUSES.has(v.status) ? v.status : 'UNKNOWN';
+  const n = (list) => (Array.isArray(list) ? list.length : 0);
+  const receipt = String(job.result.receipt || '').replace(/[^a-f0-9]/g, '').slice(0, 16);
   const text = (s) => ({ type: 'text', text: s });
   const body = {
     version: 1,
     type: 'doc',
     content: [
-      { type: 'paragraph', content: [{ type: 'text', text: `Dry Run: ${v.status}. `, marks: [{ type: 'strong' }] }, text(first)] },
-      { type: 'paragraph', content: [text(`Rollback ${v.rollback_ok ? 'proven' : 'not proven'}. Receipt ${job.result.receipt.slice(0, 16)}, rehearsed on a lab copy (${job.result.lab.name}).`)] },
+      { type: 'paragraph', content: [{ type: 'text', text: `Dry Run: ${status}. `, marks: [{ type: 'strong' }] },
+        text(`${n(v.unexpected)} unexpected change(s), ${n(v.failed_assertions)} must-hold check(s) failed. `
+          + `Rollback ${v.rollback_ok === true ? 'proven' : 'not proven'}.`)] },
+      { type: 'paragraph', content: [text(`Receipt ${receipt}. Rehearsed on a lab copy of the network; `
+          + 'open the Dry Run panel for the evidence.')] },
     ],
   };
-  await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
+  await api.asApp().requestJira(route`/rest/api/3/issue/${issue.key}/comment`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ body }),
@@ -91,39 +104,59 @@ async function commentVerdict(issueKey, job) {
 }
 
 // ---------- shared operations (panel and actions)
-async function savePlan(issueKey, text) {
+// `replace`: the panel's Save is a person's own click, so it replaces. The agent must say so
+// explicitly, after asking the person, or an existing plan is left alone.
+async function savePlan(issueKey, text, { replace = true } = {}) {
   if (typeof text !== 'string' || !text.trim()) throw new UserError('the plan is empty');
+  const issue = await issueOf(issueKey);
+  await requireEdit(issue);
+  const state = await readState(issue);
+  if (state.text && state.text !== text && replace !== true) {
+    throw new UserError(`${issue.key} already has a Dry Run plan. Show the person both plans and ask `
+      + 'before replacing it; then call again with replace set to true.');
+  }
   const check = await runner('/v1/validate', 'POST', { text });
-  const state = await readState(issueKey);
-  await writeState(issueKey, { ...state, text, savedAt: Date.now(), last: null });
+  await writeState(issue, { text, savedAt: Date.now(), savedBy: await whoAmI(), last: null });
   return { ok: true, devices: check.devices, untestable: check.untestable, hasBackout: check.has_backout };
 }
 
 async function start(issueKey) {
-  const state = await readState(issueKey);
-  if (!state.text) throw new UserError(`${issueKey} has no Dry Run plan yet`);
+  const issue = await issueOf(issueKey);
+  await requireEdit(issue);
+  const state = await readState(issue);
+  if (!state.text) throw new UserError(`${issue.key} has no Dry Run plan yet`);
   const job = await runner('/v1/rehearsals', 'POST', {
     text: state.text,
-    ticket: { key: issueKey, summary: await summaryOf(issueKey) },
+    ticket: { key: issue.key, summary: issue.summary },
   });
-  await writeState(issueKey, { ...state, last: { jobId: job.id, status: job.status, startedAt: Date.now() } });
+  await writeState(issue, { ...state, last: { jobId: job.id, textSha256: sha256(state.text), status: job.status, startedAt: Date.now() } });
   return job;
 }
 
+// A result counts only for the ticket it was run for and the exact plan text now saved.
+function belongs(job, issue, state) {
+  return Boolean(job && job.ticket && job.ticket.key === issue.key && typeof state.text === 'string'
+    && job.text_sha256 === sha256(state.text));
+}
+
 async function poll(issueKey, jobId) {
-  const state = await readState(issueKey);
-  const id = jobId || (state.last && state.last.jobId);
-  if (!id) throw new UserError(`${issueKey} has not been rehearsed yet`);
+  const issue = await issueOf(issueKey);
+  const state = await readState(issue);
+  const last = state.last || {};
+  const id = jobId || last.jobId;
+  if (!id) throw new UserError(`${issue.key} has not been rehearsed yet`);
   if (!JOB_RE.test(id)) throw new UserError('that is not a Dry Run job id');
   const job = await runner(`/v1/rehearsals/${id}`);
-  const last = state.last || {};
+  if (!belongs(job, issue, state)) {
+    throw new UserError(`that rehearsal was for another ticket or an older version of this plan; rehearse ${issue.key} again`);
+  }
   if (FINAL.has(job.status) && last.jobId === id && !FINAL.has(last.status)) {
     const v = job.result && job.result.verdict;
-    await writeState(issueKey, {
+    await writeState(issue, {
       ...state,
       last: { ...last, status: job.status, verdict: v ? v.status : null, receipt: job.result ? job.result.receipt : null, finishedAt: Date.now() },
     });
-    if (job.status === 'done') await commentVerdict(issueKey, job);
+    if (job.status === 'done') await commentVerdict(issue, job);
   }
   return job;
 }
@@ -150,7 +183,7 @@ function brief(job) {
 
 // ---------- panel
 const resolver = new Resolver();
-const issueOf = (req) => checkKey(req.context.extension.issue.key);
+const keyOf = (req) => checkKey(req.context.extension.issue.key);
 
 function wrap(fn) {
   return async (req) => {
@@ -165,21 +198,19 @@ function wrap(fn) {
 }
 
 resolver.define('getState', wrap(async (req) => {
-  const key = issueOf(req);
-  const state = await readState(key);
-  return { issueKey: key, text: state.text || '', last: state.last || null, demos: DEMOS.map(({ id, title }) => ({ id, title })) };
+  const issue = await issueOf(keyOf(req));
+  const state = await readState(issue);
+  return { issueKey: issue.key, text: state.text || '', last: state.last || null, demos: DEMOS.map(({ id, title }) => ({ id, title })) };
 }));
-resolver.define('savePlan', wrap(async (req) => savePlan(issueOf(req), req.payload.text)));
+resolver.define('savePlan', wrap(async (req) => savePlan(keyOf(req), req.payload.text, { replace: true })));
 resolver.define('loadDemo', wrap(async (req) => {
   const demo = DEMOS.find((d) => d.id === req.payload.demoId);
   if (!demo) throw new UserError('no such demo');
-  const key = issueOf(req);
-  const state = await readState(key);
-  await writeState(key, { ...state, text: demo.text, savedAt: Date.now(), last: null });
+  await savePlan(keyOf(req), demo.text, { replace: true });
   return { text: demo.text };
 }));
-resolver.define('start', wrap(async (req) => ({ job: await start(issueOf(req)) })));
-resolver.define('poll', wrap(async (req) => ({ job: await poll(issueOf(req), req.payload.jobId) })));
+resolver.define('start', wrap(async (req) => ({ job: await start(keyOf(req)) })));
+resolver.define('poll', wrap(async (req) => ({ job: await poll(keyOf(req), req.payload.jobId) })));
 resolver.define('lab', wrap(async () => ({ lab: await runner('/v1/lab') })));
 
 export const panelHandler = resolver.getDefinitions();
@@ -215,11 +246,11 @@ const PLAN_GUIDE = [
 
 export const getLab = action(async () => ({ ...(await runner('/v1/lab')), howToWritePlans: PLAN_GUIDE }));
 export const getChangePlan = action(async (p) => {
-  const key = keyFrom(p);
-  const state = await readState(key);
-  return { issueKey: key, plan: state.text || null, lastRehearsal: state.last || null };
+  const issue = await issueOf(keyFrom(p));
+  const state = await readState(issue);
+  return { issueKey: issue.key, plan: state.text || null, lastRehearsal: state.last || null };
 });
-export const saveChangePlan = action(async (p) => savePlan(keyFrom(p), p.planText));
+export const saveChangePlan = action(async (p) => savePlan(keyFrom(p), p.planText, { replace: p.replace === true }));
 export const startRehearsal = action(async (p) => {
   const job = await start(keyFrom(p));
   return { ...brief(job), note: 'A rehearsal takes about two minutes. Ask for the result with this job id.' };

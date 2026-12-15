@@ -2,6 +2,7 @@
 name: acme-dc
 mgmt:
   network: dryrun-mgmt
+  bridge: dryrun-br0
   ipv4-subnet: 172.31.254.0/24
 topology:
   nodes:

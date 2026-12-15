@@ -14,6 +14,7 @@ each config line must start with a word on the allowlist, so a ticket cannot rea
 """
 import dataclasses
 import fnmatch
+import ipaddress
 import re
 
 MAX_DEVICES = 10
@@ -22,18 +23,25 @@ MAX_LINE_CHARS = 200
 MAX_LINKS_PER_DEVICE = 8
 
 # The first word of every vtysh config line. Anything else (start-shell, write, copy, do, run,
-# show, clear, debug, terminal, configure file ...) is refused before the lab is touched.
+# show, clear, debug, terminal, configure file, end ...) is refused before the lab is touched.
+# ("end" is out because it leaves config mode; the runner also checks vtysh reached the last
+# line, so extra "exit" lines that would leave vtysh early are caught too.)
 VTYSH_ALLOWED_FIRST_WORDS = frozenset({
-    "router", "neighbor", "network", "address-family", "exit-address-family", "exit", "end",
+    "router", "neighbor", "network", "address-family", "exit-address-family", "exit",
     "interface", "ip", "ipv6", "no", "route-map", "match", "set", "on-match", "continue", "call",
     "bgp", "redistribute", "description", "shutdown", "aggregate-address", "maximum-paths",
     "timers", "distance", "table-map", "bfd", "link-detect", "multicast", "bandwidth",
     "access-list", "!",
 })
-IFACE_RE = re.compile(r"^(eth[0-9]{1,2}|lo)$")
+IFACE_RE = re.compile(r"^(eth(?:[1-9]|[1-9][0-9])|lo)$")     # never eth0: that is the lab's management port
+# The lab's management network. A plan may not name it, its port (eth0) or any address in it:
+# that is the only way out of the lab, so routes, neighbours and sources through it are refused.
+MGMT_NET = ipaddress.ip_network("172.31.254.0/24")
+_ADDR_TOKEN_RE = re.compile(r"^[0-9a-fA-F:.]+(/[0-9]{1,3})?$")
 DEVICE_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 PRINTABLE_RE = re.compile(r"^[\x20-\x7e]*$")
-CHECK_KEY_RE = re.compile(r"^(reach|mtu|bgp|rib):[A-Za-z0-9./*?~>\-\[\]]{1,80}$")
+CHECK_KEY_RE = re.compile(r"^(reach|mtu|bgp|rib):[A-Za-z0-9./:*?~>\-\[\]]{1,80}$")
+GLOB_CHARS = set("*?[")
 MTU_MIN, MTU_MAX = 576, 9216
 
 
@@ -96,6 +104,9 @@ def _ops(device: str, raw: object, where: str) -> DeviceOps:
         if first not in VTYSH_ALLOWED_FIRST_WORDS:
             raise ChangeError(f"{where}.{device} line {n} starts with '{first}', which the lab does not "
                               f"run. Config lines only (router, neighbor, interface, ip, no, ...)")
+        if _touches_mgmt(line):
+            raise ChangeError(f"{where}.{device} line {n} names the lab's management port or network "
+                              f"(eth0 or {MGMT_NET}), which plans may not use")
     links_raw = raw.get("links", [])
     if not isinstance(links_raw, list) or len(links_raw) > MAX_LINKS_PER_DEVICE:
         raise ChangeError(f"{where}.{device}.links must be a list of at most {MAX_LINKS_PER_DEVICE}")
@@ -116,6 +127,32 @@ def _ops(device: str, raw: object, where: str) -> DeviceOps:
             raise ChangeError(f"{where}.{device}.links {iface}: state must be up or down")
         links.append(LinkOp(iface=iface, mtu=mtu, state=state))
     return DeviceOps(vtysh=tuple(lines), links=tuple(links))
+
+
+def _touches_mgmt(line: str) -> bool:
+    for token in line.replace(",", " ").split():
+        if token.lower() == "eth0":
+            return True
+        if _ADDR_TOKEN_RE.match(token) and ("." in token or ":" in token):
+            try:
+                net = ipaddress.ip_network(token, strict=False)
+            except ValueError:
+                continue
+            if net.version == MGMT_NET.version and net.subnet_of(MGMT_NET):
+                return True
+    return False
+
+
+def _may_change_ok(pattern: str) -> bool:
+    """reach: and mtu: patterns must name at least one host: 'reach:*->db1' is fine, but
+    'reach:*' would wave through a change that cuts off every host."""
+    family, _, rest = pattern.partition(":")
+    if family not in ("reach", "mtu"):
+        return True
+    src, arrow, dst = rest.partition("->")
+    if not arrow:
+        return False
+    return not (GLOB_CHARS & set(src)) or not (GLOB_CHARS & set(dst))
 
 
 def _section(raw: object, where: str, known_devices: set[str]) -> dict[str, DeviceOps]:
@@ -154,6 +191,10 @@ def parse(raw: object, known_devices: set[str]) -> tuple[Change, list[str]]:
     may = expect.get("may_change", [])
     if not isinstance(may, list) or not all(isinstance(x, str) and CHECK_KEY_RE.match(x) for x in may):
         raise ChangeError("expect.may_change must be a list of check names like reach:web1->db1 or rib:leaf1~*")
+    broad = [x for x in may if not _may_change_ok(x)]
+    if broad:
+        raise ChangeError(f"'{broad[0]}' is too broad: reach and mtu checks must name at least one "
+                          f"host, like reach:*->db1")
     after_raw = expect.get("after", [])
     if not isinstance(after_raw, list):
         raise ChangeError("expect.after must be a list")
