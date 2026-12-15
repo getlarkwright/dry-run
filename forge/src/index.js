@@ -66,13 +66,6 @@ async function requireEdit(issue) {
   if (!edit || !edit.havePermission) throw new UserError(`you need edit access to ${issue.key} to do that`);
 }
 
-async function whoAmI() {
-  const res = await api.asUser().requestJira(route`/rest/api/3/myself`);
-  if (!res.ok) return null;
-  const data = await res.json();
-  return data.accountId || null;
-}
-
 const stateKey = (issue) => `dry-run-plan-${issue.id}`;
 const readState = async (issue) => (await kvs.get(stateKey(issue))) || {};
 const writeState = (issue, state) => kvs.set(stateKey(issue), state);
@@ -106,7 +99,7 @@ async function commentVerdict(issue, job) {
 // ---------- shared operations (panel and actions)
 // `replace`: the panel's Save is a person's own click, so it replaces. The agent must say so
 // explicitly, after asking the person, or an existing plan is left alone.
-async function savePlan(issueKey, text, { replace = true } = {}) {
+async function savePlan(issueKey, text, { replace = true, via = 'panel', accountId = null } = {}) {
   if (typeof text !== 'string' || !text.trim()) throw new UserError('the plan is empty');
   const issue = await issueOf(issueKey);
   await requireEdit(issue);
@@ -116,7 +109,7 @@ async function savePlan(issueKey, text, { replace = true } = {}) {
       + 'before replacing it; then call again with replace set to true.');
   }
   const check = await runner('/v1/validate', 'POST', { text });
-  await writeState(issue, { text, savedAt: Date.now(), savedBy: await whoAmI(), last: null });
+  await writeState(issue, { text, savedAt: Date.now(), savedVia: via, savedBy: accountId, last: null });
   return { ok: true, devices: check.devices, untestable: check.untestable, hasBackout: check.has_backout };
 }
 
@@ -202,11 +195,12 @@ resolver.define('getState', wrap(async (req) => {
   const state = await readState(issue);
   return { issueKey: issue.key, text: state.text || '', last: state.last || null, demos: DEMOS.map(({ id, title }) => ({ id, title })) };
 }));
-resolver.define('savePlan', wrap(async (req) => savePlan(keyOf(req), req.payload.text, { replace: true })));
+const by = (req) => ({ replace: true, via: 'panel', accountId: req.context.accountId || null });
+resolver.define('savePlan', wrap(async (req) => savePlan(keyOf(req), req.payload.text, by(req))));
 resolver.define('loadDemo', wrap(async (req) => {
   const demo = DEMOS.find((d) => d.id === req.payload.demoId);
   if (!demo) throw new UserError('no such demo');
-  await savePlan(keyOf(req), demo.text, { replace: true });
+  await savePlan(keyOf(req), demo.text, by(req));
   return { text: demo.text };
 }));
 resolver.define('start', wrap(async (req) => ({ job: await start(keyOf(req)) })));
@@ -250,7 +244,7 @@ export const getChangePlan = action(async (p) => {
   const state = await readState(issue);
   return { issueKey: issue.key, plan: state.text || null, lastRehearsal: state.last || null };
 });
-export const saveChangePlan = action(async (p) => savePlan(keyFrom(p), p.planText, { replace: p.replace === true }));
+export const saveChangePlan = action(async (p) => savePlan(keyFrom(p), p.planText, { replace: p.replace === true, via: 'agent' }));
 export const startRehearsal = action(async (p) => {
   const job = await start(keyFrom(p));
   return { ...brief(job), note: 'A rehearsal takes about two minutes. Ask for the result with this job id.' };

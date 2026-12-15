@@ -56,6 +56,11 @@ class PlanRuleTests(unittest.TestCase):
                                                 "ip route 10.9.9.0/24 10.255.1.0"],
                                       "links": [{"iface": "eth10", "mtu": 9000}]}}}, {"leaf1"})
 
+    def test_mtu_range_covers_the_labs_real_start(self):
+        ch.parse({"apply": {"leaf1": {"links": [{"iface": "eth1", "mtu": 9500}]}}}, {"leaf1"})
+        with self.assertRaises(ch.ChangeError):
+            ch.parse({"apply": {"leaf1": {"links": [{"iface": "eth1", "mtu": 9601}]}}}, {"leaf1"})
+
     def test_blanket_reach_wildcards_refused(self):
         for broad in ("reach:*", "reach:*->*", "mtu:?*->*", "reach:web1"):
             with self.assertRaises(ch.ChangeError, msg=broad):

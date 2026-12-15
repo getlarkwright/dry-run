@@ -42,7 +42,7 @@ DEVICE_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 PRINTABLE_RE = re.compile(r"^[\x20-\x7e]*$")
 CHECK_KEY_RE = re.compile(r"^(reach|mtu|bgp|rib):[A-Za-z0-9./:*?~>\-\[\]]{1,80}$")
 GLOB_CHARS = set("*?[")
-MTU_MIN, MTU_MAX = 576, 9216
+MTU_MIN, MTU_MAX = 576, 9600         # the lab's links start at 9500 (containerlab's default)
 
 
 class ChangeError(ValueError):
