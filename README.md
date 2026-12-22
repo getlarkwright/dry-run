@@ -4,7 +4,7 @@ Rehearse a network change on a lab copy before the change window. Dry Run is a J
 Forge) for the engineer with a Saturday maintenance window and the change board that has to
 approve it on Thursday.
 
-> Work in progress for Atlassian Codegeist 2026. This page grows as the build does.
+> Built for Atlassian Codegeist 2026. Privacy notice: [PRIVACY.md](PRIVACY.md).
 
 ## What it does
 
